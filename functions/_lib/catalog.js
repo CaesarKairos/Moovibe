@@ -13,7 +13,7 @@ const arr=parse;
 const num=(value,digits=4)=>value==null?null:Number(Number(value).toFixed(digits));
 const truncate=(value,max)=>{const s=String(value||'');return s.length>max?s.slice(0,max-1)+'…':s;};
 const profileSchema={type:'object',properties:{moods:{type:'array',items:{type:'string'}},themes:{type:'array',items:{type:'string'}},atmosphere:{type:'array',items:{type:'string'}},pace:{type:'string'},emotional_valence:{type:'number'},energy:{type:'number'},intimacy:{type:'number'},surrealism:{type:'number'},darkness:{type:'number'},humor:{type:'number'},romanticism:{type:'number'},narrative_density:{type:'number'},melancholy_level:{type:'number'},tension_level:{type:'number'}},required:['moods','themes','atmosphere','pace','emotional_valence','energy','intimacy','surrealism','darkness','humor','romanticism','narrative_density','melancholy_level','tension_level'],additionalProperties:false};
-export const curationSchema={type:'object',properties:{primary_tmdb_id:{type:'integer'},alternative_tmdb_ids:{type:'array',items:{type:'integer'},minItems:2,maxItems:2},justification:{type:'string',minLength:320,maxLength:950},vibe_title:{type:'string'},tags:{type:'array',items:{type:'string'},minItems:4,maxItems:4},alternative_calls:{type:'array',items:{type:'string'},minItems:2,maxItems:2}},required:['primary_tmdb_id','alternative_tmdb_ids','justification','vibe_title','tags','alternative_calls'],additionalProperties:false};
+export const curationSchema={type:'object',properties:{primary_tmdb_id:{type:'integer'},alternative_tmdb_ids:{type:'array',items:{type:'integer'},minItems:2,maxItems:2},justification:{type:'string',description:'Natural editorial prose in the requested language. Explain the specific film-song connection; never expose internal labels or quote the synopsis.',minLength:320,maxLength:950},vibe_title:{type:'string'},tags:{type:'array',items:{type:'string'},minItems:4,maxItems:4},alternative_calls:{type:'array',items:{type:'string'},minItems:2,maxItems:2}},required:['primary_tmdb_id','alternative_tmdb_ids','justification','vibe_title','tags','alternative_calls'],additionalProperties:false};
 export function validateProfile(data){
   if(!data||typeof data!=='object'||Array.isArray(data))return{ok:false,error:'profile must be an object'};
   for(const key of ['moods','themes','atmosphere'])if(!Array.isArray(data[key])||data[key].some(value=>typeof value!=='string'))return{ok:false,error:'invalid array: '+key};
@@ -63,7 +63,6 @@ async function numericCandidates(db,profile,limit=NUMERIC_TOP_K) {
 // bounded so 100 candidates stay well within a comfortable context window.
 export function compactCandidate(movie) {
   const e=movie.enrichment||{};
-  const cs=movie.component_scores||{};
   return {
     tmdb_id:movie.tmdb_id,
     title:movie.title,
@@ -77,12 +76,7 @@ export function compactCandidate(movie) {
     moods:arr(e.moods).slice(0,6),
     themes:arr(e.themes).slice(0,6),
     atmosphere:arr(e.atmosphere).slice(0,6),
-    visual_style:arr(e.visual_style).slice(0,4),
-    pace:e.pace||null,
-    numeric_vibe_score:num(cs.numeric),
-    semantic_score:num(cs.semantic),
-    concept_score:num(cs.concepts),
-    final_score:num(cs.final)
+    visual_style:arr(e.visual_style).slice(0,4)
   };
 }
 
@@ -94,7 +88,7 @@ export function isWeakJustification(text) {
 }
 
 export function buildCuratorSystem(languageName) {
-  return `You are Moovibe's final curator: an incisive film critic writing for a stylish independent cinema magazine, not a recommendation chatbot. Choose ONLY supplied tmdb_id values: exactly 1 primary and exactly 2 distinct alternatives. The justification must discuss ONLY the primary film and explain why this particular film belongs to these songs through at least two distinct, concrete bridges. Start from a specific situation, conflict, or detail in the primary film's supplied synopsis; then connect it to a named song theme or emotional movement and to a separate supported quality such as pacing, intimacy, or visual language. Every sentence must add a film-specific fact or interpretive connection. Do not merely restate matching adjectives or write a general statement that could describe any film. Avoid generic AI phrasing such as "perfectly captures", "perfectly translates", "echoes the atmosphere", "resonates with", "captures the essence", "this vibe", or "unique journey". Use only facts supplied in the candidate data; never invent scenes or cinematic facts. Do not explain the algorithm or mention scores, embeddings, candidates, or AI. Do not quote lyrics verbatim or reproduce long lyric phrases; paraphrase lyrical ideas. Write naturally and confidently, targeting roughly 90–150 words. Write all presentation fields in ${languageName}.`;
+  return `You are Moovibe's final curator: an incisive film critic writing for a stylish independent cinema magazine, not a recommendation chatbot. Choose ONLY supplied tmdb_id values: exactly 1 primary and exactly 2 distinct alternatives. The justification must discuss ONLY the primary film and explain why this particular film belongs to these songs through at least two distinct, concrete bridges. Ground it in a specific situation or conflict from the primary film's synopsis, then explain how that situation gives a song theme or emotional movement a different, concrete meaning. Paraphrase the synopsis in your own words in the requested language; never quote it, copy phrases from it, or introduce it as "the synopsis". Candidate facts may be in another language: translate and adapt them naturally. Every sentence must explain a specific connection, not list labels or repeat matching adjectives. The supplied moods, themes, atmosphere, pace, and numeric dimensions are internal catalog annotations, not user-facing facts: never mention their raw values, technical labels, or scores. In particular, never describe a film with a pace category such as slow, medium, or fast, and never compare those categories with a song pace. Do not write a generic statement that could describe any film. Avoid generic AI phrasing such as "perfectly captures", "perfectly translates", "echoes the atmosphere", "resonates with", "captures the essence", "this vibe", or "unique journey". Use only facts supplied in the candidate data; never invent scenes or cinematic facts. Do not explain the algorithm or mention scores, embeddings, candidates, or AI. Do not quote lyrics verbatim or reproduce long lyric phrases; paraphrase lyrical ideas. Write naturally and confidently, targeting roughly 90–150 words. Write all presentation fields in ${languageName}.`;
 }
 
 const normalizedTitle=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -113,33 +107,58 @@ const FALLBACK_ALTERNATIVE_CALLS={
   ja:['近い雰囲気の作品','異なる感情の質感']
 };
 const FALLBACK_JUSTIFICATION={
-  'pt-BR':({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`A sinopse de ${title} situa a história em ${summary}.`:`${title} é descrito no catálogo por ${filmTheme} e ${filmMood}.`} ${sharedTheme?`O tema de ${songTheme} aparece nos dois perfis, mas ganha forma narrativa no filme por meio de ${filmTheme}.`:`Nas faixas, ${songTheme} se aproxima de ${songMood}; no filme, ${filmTheme} oferece um contraponto concreto a esse eixo.`} Essa conexão não depende apenas do tema em comum: o sentimento das músicas (${songMood}) ganha outra textura no clima ${filmMood} do filme, dentro da situação descrita na sinopse. O ritmo ${filmPace} do filme ${filmPace===songPace?'prolonga':'contrasta com'} o andamento ${songPace} das músicas, mudando a maneira como essa emoção se desenvolve. É essa combinação entre situação, tema e ritmo — e não uma semelhança vaga de atmosfera — que torna a escolha específica.`,
-  en:({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`The synopsis places ${title} in a story shaped by ${summary}.`:`The catalog describes ${title} through ${filmTheme} and ${filmMood}.`} ${sharedTheme?`The songs' theme of ${songTheme} also appears in the film, where ${filmTheme} gives it a narrative form.`:`In the songs, ${songTheme} sits alongside ${songMood}; the film's ${filmTheme} offers a concrete counterpoint to that tension.`} The film's ${filmPace} pace ${filmPace===songPace?'extends':'contrasts with'} the songs' ${songPace} movement, changing how that emotion unfolds. The connection comes from this specific interplay of situation, theme, and rhythm, not from a vague similarity of atmosphere.`,
-  'zh-CN':({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`${title}的剧情简介将故事置于${summary}之中。`:`目录将${title}概括为${filmTheme}与${filmMood}。`}${sharedTheme?`歌曲中的${songTheme}主题也出现在影片里，并通过${filmTheme}获得叙事形态。`:`歌曲以${songTheme}和${songMood}为线索，影片中的${filmTheme}则为这种情绪提供了具体的对照。`}影片${filmPace}的节奏${filmPace===songPace?'延续':'对照'}歌曲${songPace}的推进方式，改变了这份情绪展开的路径。两者的联系来自情境、主题与节奏之间的具体作用，而非笼统的氛围相似。`,
-  ru:({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`Синопсис ${title} помещает историю в контекст: ${summary}.`:`В каталоге ${title} описан через ${filmTheme} и ${filmMood}.`} ${sharedTheme?`Тема ${songTheme} есть и в песнях, и в фильме, где ${filmTheme} придаёт ей сюжетную форму.`:`В песнях ${songTheme} соседствует с ${songMood}, а ${filmTheme} фильма становится конкретным противовесом этому настроению.`} Темп фильма — ${filmPace} — ${filmPace===songPace?'продолжает':'контрастирует с'} движением песен — ${songPace}, меняя развитие эмоции. Связь строится на сочетании ситуации, темы и ритма, а не на расплывчатом сходстве атмосферы.`,
-  es:({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`La sinopsis de ${title} sitúa la historia en ${summary}.`:`El catálogo describe ${title} a través de ${filmTheme} y ${filmMood}.`} ${sharedTheme?`El tema de ${songTheme} también aparece en las canciones y adquiere forma narrativa mediante ${filmTheme}.`:`En las canciones, ${songTheme} convive con ${songMood}; ${filmTheme} ofrece un contrapunto concreto a esa tensión.`} El ritmo ${filmPace} de la película ${filmPace===songPace?'prolonga':'contrasta con'} el movimiento ${songPace} de las canciones y cambia cómo evoluciona esa emoción. La conexión nace de esa relación específica entre situación, tema y ritmo, no de una vaga semejanza de atmósfera.`,
-  de:({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`Die Inhaltsangabe zu ${title} verortet die Handlung in ${summary}.`:`Der Katalog beschreibt ${title} durch ${filmTheme} und ${filmMood}.`} ${sharedTheme?`Das Thema ${songTheme} findet sich auch in den Songs und erhält durch ${filmTheme} eine erzählerische Form.`:`In den Songs trifft ${songTheme} auf ${songMood}; ${filmTheme} setzt dieser Spannung einen konkreten Gegenpol entgegen.`} Das ${filmPace} Erzähltempo des Films ${filmPace===songPace?'führt':'kontrastiert mit'} der ${songPace} Bewegung der Songs und verändert so die Entwicklung des Gefühls. Die Verbindung entsteht aus Situation, Thema und Rhythmus statt aus einer vagen Stimmungsähnlichkeit.`,
-  fr:({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`Le synopsis de ${title} situe le récit autour de ${summary}.`:`Le catalogue associe ${title} à ${filmTheme} et ${filmMood}.`} ${sharedTheme?`Le thème de ${songTheme} traverse aussi les morceaux, tandis que ${filmTheme} lui donne une forme narrative.`:`Dans les morceaux, ${songTheme} côtoie ${songMood} ; ${filmTheme} apporte un contrepoint concret à cette tension.`} Le rythme ${filmPace} du film ${filmPace===songPace?'prolonge':'contraste avec'} le mouvement ${songPace} des chansons et transforme le développement de cette émotion. Le rapprochement repose sur cette interaction précise entre situation, thème et rythme, pas sur une vague ressemblance d’atmosphère.`,
-  ja:({title,summary,filmTheme,songTheme,filmMood,songMood,filmPace,songPace,sharedTheme})=>`${summary?`${title}のあらすじは、${summary}という状況から物語を描きます。`:`カタログでは、${title}は${filmTheme}と${filmMood}を軸に紹介されています。`}${sharedTheme?`楽曲の${songTheme}というテーマは映画にもあり、${filmTheme}を通して物語として形になります。`:`楽曲にある${songTheme}と${songMood}に対し、映画の${filmTheme}が具体的な対照をつくります。`}映画の${filmPace}なリズムは楽曲の${songPace}な流れを${filmPace===songPace?'引き継ぎます':'対照させます'}。状況、テーマ、リズムのこの結びつきが、単なる雰囲気の類似ではない推薦の根拠です。`
+  'pt-BR':title=>`A escolha de ${title} funciona porque leva para uma história concreta uma tensão emocional próxima à das faixas, em vez de tratar esse sentimento como uma ideia abstrata. No filme, a narrativa dá forma a essa tensão por meio de relações, decisões e consequências; nas músicas, ela aparece de maneira mais íntima e aberta. Essa diferença entre viver um conflito na tela e senti-lo de perto nas canções cria um diálogo real entre as duas experiências, sem exigir que tenham o mesmo enredo. O filme amplia o que as faixas sugerem, e as faixas ajudam a perceber a dimensão emocional da história.`,
+  en:title=>`${title} works alongside these songs because it gives a story to an emotional tension that the music approaches more privately. The film develops that feeling through relationships, choices, and consequences, while the songs leave it open to personal interpretation. That difference in scale creates a meaningful connection without pretending the film and music share a plot. Each sheds light on the other: the story gives the emotion a lived context, and the songs make its inner weight easier to feel.`,
+  'zh-CN':title=>`${title}与这些歌曲相契合，因为它把音乐触及的情感张力放进了具体的故事中。电影通过人物关系、选择与后果展开这种情绪，而歌曲则让它保留更私密、开放的空间。两种表达方式的差异构成了真正的对话，并不需要它们拥有相同的情节。故事让情绪有了生活中的脉络，歌曲则让这段经历的内在重量更容易被感受到。`,
+  ru:title=>`${title} подходит к этим песням, потому что превращает близкое им эмоциональное напряжение в историю. Фильм раскрывает его через отношения, решения и их последствия, а песни оставляют больше пространства для личного переживания. Именно различие этих способов рассказа создаёт связь — общая сюжетная линия для этого не нужна. История придаёт чувству жизненный контекст, а музыка помогает ощутить его внутренний вес.`,
+  es:title=>`${title} funciona junto a estas canciones porque convierte en historia una tensión emocional que la música aborda de forma más íntima. La película desarrolla ese sentimiento a través de relaciones, decisiones y consecuencias, mientras que las canciones lo dejan abierto a la interpretación personal. Esa diferencia crea un diálogo entre ambas experiencias sin fingir que comparten argumento. La historia da contexto vivido a la emoción y las canciones permiten sentir mejor su peso interior.`,
+  de:title=>`${title} passt zu diesen Songs, weil der Film eine ähnliche emotionale Spannung in eine konkrete Geschichte überführt. Er entwickelt sie durch Beziehungen, Entscheidungen und deren Folgen, während die Musik mehr Raum für persönliche Deutung lässt. Gerade dieser Unterschied schafft eine Verbindung, ohne eine gemeinsame Handlung zu behaupten. Die Geschichte gibt dem Gefühl einen erlebbaren Kontext; die Songs machen sein inneres Gewicht spürbar.`,
+  fr:title=>`${title} trouve sa place auprès de ces morceaux parce qu’il donne une histoire à une tension émotionnelle que la musique aborde de façon plus intime. Le film la développe à travers des relations, des choix et leurs conséquences, tandis que les chansons laissent davantage de place à l’interprétation personnelle. Cette différence crée un véritable dialogue sans prétendre qu’ils partagent la même intrigue. Le récit ancre l’émotion dans une expérience vécue, et les morceaux en révèlent le poids intérieur.`,
+  ja:title=>`${title}がこれらの曲と響き合うのは、音楽が内面的に描く感情の揺れを、具体的な物語として見せるからです。映画は人間関係や選択、その結果を通して感情を描き、曲はそれを個人的に受け止める余白を残します。物語が同じでなくても、この表現の違いが二つの体験を結びつけます。映画は感情に生活の背景を与え、曲はその内側にある重みを感じさせます。`
 };
-const normalizedSignal=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').trim().toLocaleLowerCase();
+const FALLBACK_PRESENTATION={
+  'pt-BR':{vibe_title:'ENCONTRO DE CINEMA',tags:['CINEMA','EMOÇÃO','NARRATIVA','MÚSICA']},
+  en:{vibe_title:'CINEMATIC CONNECTION',tags:['CINEMA','EMOTION','STORY','MUSIC']},
+  'zh-CN':{vibe_title:'电影与音乐的交汇',tags:['电影','情感','故事','音乐']},
+  ru:{vibe_title:'Пересечение кино и музыки',tags:['КИНО','ЭМОЦИИ','ИСТОРИЯ','МУЗЫКА']},
+  es:{vibe_title:'ENCUENTRO CINEMATOGRÁFICO',tags:['CINE','EMOCIÓN','HISTORIA','MÚSICA']},
+  de:{vibe_title:'FILMISCHE VERBINDUNG',tags:['KINO','EMOTION','GESCHICHTE','MUSIK']},
+  fr:{vibe_title:'RENCONTRE CINÉMATOGRAPHIQUE',tags:['CINÉMA','ÉMOTION','RÉCIT','MUSIQUE']},
+  ja:{vibe_title:'映画と音楽の交差点',tags:['映画','感情','物語','音楽']}
+};
+const normalizeForComparison=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const normalizeSignal=value=>String(value||'').toLocaleLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g,' ').trim();
+const containsPhrase=(text,phrase)=>Boolean(phrase)&&` ${text} `.includes(` ${phrase} `);
+export function validateCurationLanguage(text,candidates=[],profile={},lang='en') {
+  const value=String(text||'');
+  const withoutTitles=candidates.reduce((result,candidate)=>candidate.title?result.replace(new RegExp(String(candidate.title).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi'),' '):result,value);
+  if(/\b(?:very[\s_-]*)?(?:slow|medium|fast|moderate)\b/i.test(withoutTitles))return{ok:false,error:'justification exposes an internal pace label'};
+  if(!/^en(?:-|$)/i.test(lang)) {
+    const output=normalizeSignal(withoutTitles);
+    const signals=['moods','themes','atmosphere'].flatMap(key=>[
+      ...(Array.isArray(profile[key])?profile[key]:[]),
+      ...candidates.flatMap(candidate=>Array.isArray(candidate[key])?candidate[key]:[])
+    ]);
+    for(const signal of signals) {
+      const normalized=normalizeSignal(signal);
+      if(!normalized||normalized.length<4||/[^\x00-\x7f]/.test(String(signal)))continue;
+      if(containsPhrase(output,normalized))return{ok:false,error:'justification contains an untranslated catalog concept'};
+    }
+  }
+  const words=normalizeForComparison(value).split(/\s+/).filter(Boolean);
+  for(const candidate of candidates) {
+    const synopsis=normalizeForComparison(candidate.overview).split(/\s+/).filter(Boolean);
+    if(synopsis.length<10)continue;
+    for(let i=0;i<=synopsis.length-10;i++) {
+      const phrase=synopsis.slice(i,i+10).join(' ');
+      if(` ${words.join(' ')} `.includes(` ${phrase} `))return{ok:false,error:'justification copies a synopsis phrase'};
+    }
+  }
+  return{ok:true};
+}
 export function buildFallbackJustification(profile,movie,lang='en') {
-  const enrichment=movie?.enrichment||{};
-  const profileThemes=arr(profile?.themes),filmThemes=arr(enrichment.themes),profileMoods=arr(profile?.moods),filmMoods=arr(enrichment.moods);
-  const overview=String(movie?.overview||'').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
-  const values={
-    title:String(movie?.title||'this film'),
-    summary:overview?truncate(overview,180).replace(/[.!?…]+$/,''):null,
-    filmTheme:filmThemes[0]||arr(movie?.keywords)[0]||arr(movie?.genres)[0]||'the film’s central conflict',
-    songTheme:profileThemes[0]||profileMoods[0]||arr(profile?.atmosphere)[0]||'the songs’ central theme',
-    filmMood:filmMoods[0]||arr(enrichment.atmosphere)[0]||arr(enrichment.visual_style)[0]||'its visual language',
-    songMood:profileMoods[0]||arr(profile?.atmosphere)[0]||'the songs’ emotional tone',
-    filmPace:String(enrichment.pace||'measured'),
-    songPace:String(profile?.pace||'distinctive'),
-    sharedTheme:profileThemes.find(theme=>filmThemes.some(candidate=>normalizedSignal(candidate)===normalizedSignal(theme)))||null
-  };
   const locale=lang==='pt'?'pt-BR':lang;
-  return (FALLBACK_JUSTIFICATION[locale]||FALLBACK_JUSTIFICATION.en)(values);
+  return (FALLBACK_JUSTIFICATION[locale]||FALLBACK_JUSTIFICATION.en)(String(movie?.title||'this film'));
 }
 
 function keepJustificationPrimaryOnly(curation,slate,lang,profile) {
@@ -266,18 +285,45 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
   console.log(JSON.stringify({event:'catalog_candidates',lang,semantic_count:diagnostics.semantic_count,numeric_count:diagnostics.numeric_count,union_count:diagnostics.union_count,final_count:diagnostics.final_count,keyword_fallback_count:keywordFallback,history_specific_count:diagnostics.history_specific_count,history_excluded_count:diagnostics.history_excluded_count,history_global_penalized_count:diagnostics.history_global_penalized_count,history_relaxed:diagnostics.history_relaxed,history_available:diagnostics.history_available,profile_cache_hits:profileCacheHits,embedding_cache_hits:embeddingCacheHits,new_curation:true,ranking:'deterministic',top:diagnostics.top}));
   let curation;
   try {
-    const language=getLanguageConfig(lang); const allInstrumental=songs.every(s=>s.analysis_basis==='INSTRUMENTAL_ACOUSTIC'); const evidence=songs.map(s=>s.analysis_basis==='INSTRUMENTAL_ACOUSTIC'?`${s.title}: instrumental acoustic estimates ${JSON.stringify(s.acoustic_features||{})}`:`${s.title}: lyrical evidence ${String(s.lyrics||'').slice(0,900)}`).join('\n\n'); const curationCandidates=candidates.slice(0,12).map(candidate=>({...candidate,overview:truncate(candidate.overview,320)})); const curatorPrompt=`Music profile:\n${JSON.stringify(analysis.data)}\n\nMusic evidence:\n${evidence}\n\nAllowed candidates:\n${JSON.stringify(curationCandidates)}`; const curatorSystem=buildCuratorSystem(language.aiName)+(allInstrumental?' All selected tracks are instrumental. Never mention lyrics, verses, a lyrical speaker, vocals, instruments, tempo changes, or structures not explicitly supported. Connect film through supported rhythm, intensity, scale, quietness, tension, emotional character, or productive contrast.':' Treat each song according to its stated evidence; never attribute lyrics to an instrumental track.');
+    const language=getLanguageConfig(lang);
+    const allInstrumental=songs.every(s=>s.analysis_basis==='INSTRUMENTAL_ACOUSTIC');
+    const evidence=songs.map(s=>s.analysis_basis==='INSTRUMENTAL_ACOUSTIC'
+      ?`${s.title}: instrumental acoustic estimates ${JSON.stringify(s.acoustic_features||{})}`
+      :`${s.title}: lyrical evidence ${String(s.lyrics||'').slice(0,900)}`).join('\n\n');
+    const presentationProfile={moods:analysis.data.moods,themes:analysis.data.themes,atmosphere:analysis.data.atmosphere};
+    const curationCandidates=candidates.slice(0,12).map(candidate=>({
+      tmdb_id:candidate.tmdb_id,
+      title:candidate.title,
+      year:candidate.year,
+      director:candidate.director,
+      genres:candidate.genres,
+      countries:candidate.countries,
+      languages:candidate.languages,
+      overview:truncate(candidate.overview,320),
+      keywords:candidate.keywords,
+      moods:candidate.moods,
+      themes:candidate.themes,
+      atmosphere:candidate.atmosphere,
+      visual_style:candidate.visual_style
+    }));
+    const curatorPrompt=`Music profile (translate these concepts into the requested language; do not expose catalog labels):\n${JSON.stringify(presentationProfile)}\n\nMusic evidence:\n${evidence}\n\nAllowed candidates (synopses may be in another language; paraphrase their meaning, never quote them):\n${JSON.stringify(curationCandidates)}`;
+    const curatorSystem=buildCuratorSystem(language.aiName)+(allInstrumental
+      ?' All selected tracks are instrumental. Never mention lyrics, verses, a lyrical speaker, vocals, instruments, tempo changes, or structures not explicitly supported. Connect film through supported intensity, scale, quietness, tension, emotional character, or productive contrast.'
+      :' Treat each song according to its stated evidence; never attribute lyrics to an instrumental track.');
     const validateCurationOutput=data=>{
       if(!data||typeof data!=='object'||Array.isArray(data))return{ok:false,error:'curation must be an object'};
       if(typeof data.justification!=='string'||data.justification.length<320||data.justification.length>950)return{ok:false,error:'invalid justification length'};
       if(isWeakJustification(data.justification))return{ok:false,error:'justification is generic or not interpretive'};
+      const presentationText=[data.justification,data.vibe_title,...(Array.isArray(data.tags)?data.tags:[]),...(Array.isArray(data.alternative_calls)?data.alternative_calls:[])].join(' ');
+      const languageCheck=validateCurationLanguage(presentationText,curationCandidates,presentationProfile,lang);
+      if(!languageCheck.ok)return languageCheck;
       if(typeof data.vibe_title!=='string')return{ok:false,error:'invalid vibe title'};
       if(!Array.isArray(data.tags)||data.tags.length!==4||data.tags.some(value=>typeof value!=='string'))return{ok:false,error:'invalid tags'};
       if(!Array.isArray(data.alternative_calls)||data.alternative_calls.length!==2||data.alternative_calls.some(value=>typeof value!=='string'))return{ok:false,error:'invalid alternative calls'};
       try{validateCuration(data,curationCandidates,historical.forbidden_primary_ids);return{ok:true};}catch(error){return{ok:false,error:error.message};}
     };
     const evidenceKeys=await Promise.all(songs.map(async song=>sha256(JSON.stringify({lyrics:song.lyrics_hash||await sha256(song.lyrics||''),acoustic:song.acoustic_features||null,basis:song.analysis_basis||'LYRICAL'}))));
-    const curationKey=`recommendation-curation:v1:${await sha256(JSON.stringify({lang,profile:analysis.data,evidenceKeys,candidates:curationCandidates,forbidden:historical.forbidden_primary_ids,contract:'curation-v1'}))}`;
+    const curationKey=`recommendation-curation:v2:${await sha256(JSON.stringify({lang,profile:presentationProfile,evidenceKeys,candidates:curationCandidates,forbidden:historical.forbidden_primary_ids,contract:'curation-v2'}))}`;
     let result=null,curationCacheHit=false;
     if(env.MOOVIBE_DB)try{
       const cached=await env.MOOVIBE_DB.get(curationKey,'json');
@@ -301,7 +347,10 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
     await writeAudit(env,{request_id:requestId,timestamp:new Date().toISOString(),stage:'final_curation',provider:error?.provider||'multiple',attempts:error?.attempts,success:false,error:String(error?.message||error)});
     if (requireCuration) throw error;
     // Deterministic fallback: never search externally for a replacement.
-    const fallback=FALLBACK_ALTERNATIVE_CALLS[lang]||FALLBACK_ALTERNATIVE_CALLS.en; curation={primary_tmdb_id:Number(slate[0].tmdb_id),alternative_tmdb_ids:slate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,slate[0],lang),vibe_title:'CINEMATIC ECHO',tags:[...(analysis.data.moods||[]),...(analysis.data.atmosphere||[])].slice(0,4).map(x=>String(x).toUpperCase()),alternative_calls:fallback};
+    const fallbackLocale=lang==='pt'?'pt-BR':lang;
+    const fallback=FALLBACK_ALTERNATIVE_CALLS[fallbackLocale]||FALLBACK_ALTERNATIVE_CALLS.en;
+    const fallbackPresentation=FALLBACK_PRESENTATION[fallbackLocale]||FALLBACK_PRESENTATION.en;
+    curation={primary_tmdb_id:Number(slate[0].tmdb_id),alternative_tmdb_ids:slate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,slate[0],lang),vibe_title:fallbackPresentation.vibe_title,tags:fallbackPresentation.tags,alternative_calls:fallback};
   }
   const byId=new Map(slate.map(m=>[Number(m.tmdb_id),m]));
   const selected=[byId.get(curation.primary_tmdb_id),...curation.alternative_tmdb_ids.map(id=>byId.get(id))].filter(Boolean);

@@ -8,7 +8,7 @@ vi.mock('../functions/_lib/gemini.js',()=>({
   GeminiClient:class{constructor(_key?:string){}async generateJson(...args:any[]){return generateJson(...args);}async embed(...args:any[]){return embed(...args);}}
 }));
 
-import {buildCuratorSystem,buildFallbackJustification,compactCandidate,curationSchema,D1_ID_CHUNK_SIZE,hydrateMoviePresentation,isWeakJustification,loadMovies,recommendFromCatalog,selectBestPoster,selectBestStills} from '../functions/_lib/catalog.js';
+import {buildCuratorSystem,buildFallbackJustification,compactCandidate,curationSchema,D1_ID_CHUNK_SIZE,hydrateMoviePresentation,isWeakJustification,loadMovies,recommendFromCatalog,selectBestPoster,selectBestStills,validateCurationLanguage} from '../functions/_lib/catalog.js';
 import {persistLyricsBestEffort} from '../functions/_lib/song-library.js';
 
 class Statement {
@@ -161,15 +161,19 @@ describe('hybrid recommendation flow',()=>{
     expect(MOVIE_VECTORS.query).not.toHaveBeenCalled();
     expect(env.EMBEDDING_MODEL).toBe('gemini-embedding-2');
   });
-  it('sends a compact payload with truncated overviews and score signals',async()=>{
+  it('sends a compact payload with facts but no internal scoring or pace fields',async()=>{
     const {env}=makeEnv(db);
     const result=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});
     const curationCall=generateJson.mock.calls.find(c=>c[0]?.schema?.properties?.primary_tmdb_id)!;
     const prompt=curationCall[0].prompt as string;
     expect(prompt).not.toContain('X'.repeat(550));  // overview capped at ~520 chars
     expect(prompt).toContain('X'.repeat(300));
-    expect(prompt).toContain('numeric_vibe_score');
-    expect(prompt).toContain('final_score');
+    expect(prompt).not.toContain('numeric_vibe_score');
+    expect(prompt).not.toContain('final_score');
+    expect(prompt).not.toContain('"pace":');
+    expect(prompt).not.toContain('"emotional_valence":');
+    expect(prompt).not.toContain('"semantic_score":');
+    expect(prompt).toContain('never quote them');
     expect(prompt).not.toContain('"final_score":null');
     expect(prompt).toContain('Allowed candidates');
     expect(prompt.length).toBeLessThan(60000);
@@ -265,21 +269,31 @@ describe('rich final curation contract',()=>{
     expect(isWeakJustification('A atmosfera, o ritmo e a trajetória emocional deste filme refletem de forma coesa o perfil emocional e estético das músicas analisadas.')).toBe(true);
     expect(isWeakJustification('A specific narrative bridge establishes the central conflict and its emotional pressure in concrete terms. A second distinct bridge considers pacing, intimacy, visual scale, and productive contrast without repeating generic adjectives. '.repeat(2))).toBe(false);
   });
-  it('builds a specific fallback from the film synopsis and musical profile',()=>{
-    const movie={title:'Noites de Retorno',overview:'Uma pianista regressa à cidade natal para cuidar da mãe e confronta as escolhas que deixou para trás.',genres:['Drama'],enrichment:{themes:['memória'],moods:['melancolia'],atmosphere:['intimista'],pace:'lento'}};
-    const justification=buildFallbackJustification({themes:['memória'],moods:['melancolia'],atmosphere:['onírica'],pace:'lento'},movie,'pt-BR');
-    expect(justification).toContain('pianista regressa à cidade natal');
-    expect(justification).toContain('memória');
-    expect(justification).toContain('melancolia');
+  it('builds a localized fallback without quoting synopsis text or leaking internal pace',()=>{
+    const movie={title:'Noites de Retorno',overview:'A pianist returns to her hometown to care for her mother and confronts the choices she left behind.',genres:['Drama'],enrichment:{themes:['memory'],moods:['melancholic'],atmosphere:['intimate'],pace:'medium'}};
+    const justification=buildFallbackJustification({themes:['patience'],moods:['reflective'],atmosphere:['dreamlike'],pace:'moderate'},movie,'pt-BR');
+    expect(justification).toContain('Noites de Retorno');
+    expect(justification).not.toContain('pianist returns');
+    expect(justification).not.toContain('medium');
+    expect(justification).not.toContain('moderate');
     expect(justification.length).toBeGreaterThan(320);
     expect(isWeakJustification(justification)).toBe(false);
   });
+  it('rejects internal pace labels and copied synopsis phrases',()=>{
+    const overview='Workaholic Thomas Johnson dies in an auto accident and reincarnates as a dog remembering some of his previous being';
+    expect(validateCurationLanguage('O ritmo medium do filme contrasta com o andamento das músicas.')).toMatchObject({ok:false});
+    expect(validateCurationLanguage(`Workaholic Thomas Johnson dies in an auto accident and reincarnates as a dog, a story that connects with the songs.`,[{overview}])).toMatchObject({ok:false});
+    expect(validateCurationLanguage('A história transforma uma perda em uma oportunidade de reconstruir vínculos, enquanto as canções observam esse processo de um lugar mais íntimo.')).toMatchObject({ok:true});
+    expect(validateCurationLanguage('O filme Fast X encontra as músicas em uma tensão familiar.',[{title:'Fast X'}],{},'pt-BR')).toMatchObject({ok:true});
+    expect(validateCurationLanguage('Patience se aproxima de reflective.',[],{themes:['patience'],moods:['reflective']},'pt-BR')).toMatchObject({ok:false});
+    expect(validateCurationLanguage('A família aproxima o filme das faixas, que tratam da paciência e de um olhar reflexivo.',[{themes:['family']}],{themes:['patience'],moods:['reflective']},'pt-BR')).toMatchObject({ok:true});
+  });
   it('gives the curator bounded visual style and keyword context',()=>{
     const candidate:any=compactCandidate({tmdb_id:1,title:'Film',overview:'x'.repeat(900),keywords:['a','b','c','d','e','f','g'],enrichment:{moods:['m'],themes:['t'],atmosphere:['a'],visual_style:['one','two','three','four','five']}});
-    expect(candidate.overview.length).toBeLessThanOrEqual(520);expect(candidate.keywords).toHaveLength(6);expect(candidate.visual_style).toHaveLength(4);expect(JSON.stringify(candidate).length).toBeLessThan(900);
+    expect(candidate.overview.length).toBeLessThanOrEqual(520);expect(candidate.keywords).toHaveLength(6);expect(candidate.visual_style).toHaveLength(4);expect(candidate).not.toHaveProperty('pace');expect(JSON.stringify(candidate).length).toBeLessThan(900);
   });
   it('demands two bridges, primary-only discussion, paraphrased lyrics and supplied facts',()=>{
     const system=buildCuratorSystem('Portuguese (Brazil)');
-    expect(system).toMatch(/at least two distinct/i);expect(system).toMatch(/ONLY the primary film/);expect(system).toMatch(/Do not quote lyrics verbatim/);expect(system).toMatch(/Use only facts supplied/);expect(system).toContain('Portuguese (Brazil)');
+    expect(system).toMatch(/at least two distinct/i);expect(system).toMatch(/ONLY the primary film/);expect(system).toMatch(/Do not quote lyrics verbatim/);expect(system).toMatch(/Use only facts supplied/);expect(system).toContain('Portuguese (Brazil)');expect(system).toMatch(/never quote it, copy phrases from it/i);expect(system).toMatch(/never describe a film with a pace category/i);
   });
 });
