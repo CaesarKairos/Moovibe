@@ -5,7 +5,7 @@ import { reserveCapacity, recordCapacity } from '../../workers/pipeline/src/groq
 import { classifyProviderError } from '../../workers/pipeline/src/provider-errors.ts';
 import { circuitState, openCircuit, closeCircuit } from '../../workers/pipeline/src/generation-provider.ts';
 
-const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
 const GROQ_CIRCUIT = 'generation-groq';
 const GEMINI_CIRCUIT = 'generation-gemini';
 

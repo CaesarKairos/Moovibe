@@ -119,8 +119,8 @@ describe('recommendation provider failover', () => {
 
       expect(result).toMatchObject({ provider: 'groq', model: 'openai/gpt-oss-120b', attempts: 3, data: profile });
       expect(requests.filter(request => request.url.includes('generativelanguage.googleapis.com')).map(request => request.url)).toEqual([
-        expect.stringContaining('gemini-2.5-flash-lite'),
-        expect.stringContaining('gemini-2.5-flash')
+        expect.stringContaining('gemini-3.5-flash-lite'),
+        expect.stringContaining('gemini-3.5-flash')
       ]);
       const groqRequest = requests.find(request => request.url.includes('api.groq.com'));
       expect(groqRequest?.body.model).toBe('openai/gpt-oss-120b');
