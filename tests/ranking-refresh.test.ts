@@ -17,7 +17,7 @@ describe('Spotify Global daily ranking',()=>{
     const items=Array.from({length:50},(_,i)=>spotifyTrack(i+1));items[1]=items[0];
     expect(()=>normalizeSpotifyGlobal(feed(items))).toThrow('INVALID_SPOTIFY_TRACK');
     expect(GLOBAL_PLAYLIST_ID).toBe('37i9dQZEVXbMDoHDwVN2tF');
-    expect(RANKING_CRON).toBe('0 9 * * *');
+    expect(RANKING_CRON).toBe('0 3 * * *');
     expect(REFRESH_STATUS).toContain('global');
   });
 });

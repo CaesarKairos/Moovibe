@@ -3,7 +3,7 @@ import { scoreTrackMatch } from './music-match.js';
 import { updateTopGlobal } from './top-global.js';
 
 export const REFRESH_STATUS = 'ranking:spotify:global:status:v2';
-export const RANKING_CRON = '0 9 * * *';
+export const RANKING_CRON = '0 3 * * *';
 export const GLOBAL_PLAYLIST_ID = '37i9dQZEVXbMDoHDwVN2tF';
 const PLAYLIST_URL = `https://open.spotify.com/embed/playlist/${GLOBAL_PLAYLIST_ID}`;
 

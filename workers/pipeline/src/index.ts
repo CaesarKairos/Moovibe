@@ -24,6 +24,7 @@ interface Env {
   ADMIN_TOKEN?: string;
   GROQ_CAPACITY_MODE?: string;
   QUEUE_LOCAL_ADMISSION_ENABLED?: string;
+  QUEUE_DIRECT_FALLBACK_ENABLED?: string;
   GEMINI_PROJECT_LABEL?: string;
   EMBEDDING_MODEL: string;
   EMBEDDING_DIMENSIONS: string;
@@ -1214,6 +1215,18 @@ async function processJob(env: Env, job: Job): Promise<JobOutcome> {
   }
 }
 
+async function processDirectFallback(env: Env) {
+  if (env.QUEUE_DIRECT_FALLBACK_ENABLED === 'false') return { processed: false, reason: 'disabled' };
+  const row = await env.MOOVIBE_LIBRARY.prepare(`SELECT job_key,type,payload_json FROM pipeline_jobs
+    WHERE status='queued' AND (available_at IS NULL OR available_at<=CURRENT_TIMESTAMP)
+    ORDER BY CASE type WHEN 'EMBED_MOVIE' THEN 0 WHEN 'ENRICH_MOVIE' THEN 1 WHEN 'INDEX_MOVIE' THEN 2 WHEN 'FETCH_MOVIE' THEN 3 ELSE 4 END,updated_at
+    LIMIT 1`).first<any>();
+  if (!row) return { processed: false, reason: 'empty' };
+  const outcome=await processJob(env,{key:row.job_key,type:row.type,payload:JSON.parse(row.payload_json)} as Job);
+  log('cron_direct_fallback',{job_key:row.job_key,type:row.type,retry:outcome.retry,deferred:outcome.deferred||false});
+  return {processed:true,job_key:row.job_key,type:row.type,outcome};
+}
+
 async function health(env: Env) {
   const counts = await env.MOOVIBE_LIBRARY.prepare(`SELECT COUNT(*) movies,SUM(enrichment_status='complete') enriched,SUM(embedding_status='complete') embedded FROM movies`).first();
   const jobs = await env.MOOVIBE_LIBRARY.prepare(`SELECT status,COUNT(*) count FROM pipeline_jobs GROUP BY status`).all();
@@ -1269,7 +1282,10 @@ async function pipelineControlStatus(env: Env) {
 
 export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil((new Date().getUTCMinutes()%15===0 ? schedule(env) : recoverJobs(env)).catch((error: any) => log('cron_failed', { stage: 'scheduler', classification: 'critical', error: String(error?.message || error).slice(0, 300) })));
+    ctx.waitUntil((async()=>{
+      if(new Date().getUTCMinutes()%15===0)await schedule(env);else await recoverJobs(env);
+      await processDirectFallback(env);
+    })().catch((error: any) => log('cron_failed', { stage: 'scheduler', classification: 'critical', error: String(error?.message || error).slice(0, 300) })));
   },
   async queue(batch: MessageBatch<Job>, env: Env) {
     // Sem head-of-line blocking: o lote processa em paralelo e cada mensagem

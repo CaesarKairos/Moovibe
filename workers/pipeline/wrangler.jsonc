@@ -15,7 +15,8 @@
     "MOVIE_GENERATION_ENABLED": "true",
     "MOVIE_GENERATION_PILOT_LIMIT": "800",
     "GROQ_CAPACITY_MODE": "provider",
-    "QUEUE_LOCAL_ADMISSION_ENABLED": "false"
+    "QUEUE_LOCAL_ADMISSION_ENABLED": "false",
+    "QUEUE_DIRECT_FALLBACK_ENABLED": "true"
   },
   "d1_databases": [{
     "binding": "MOOVIBE_LIBRARY",

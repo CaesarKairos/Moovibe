@@ -33,10 +33,10 @@ async function publish(env) {
   const db = env.MOOVIBE_LIBRARY;
   const state = await query(db, 'SELECT source,reference_date,updated_at FROM top_global_state WHERE id=1').first();
   if (!state.source) return;
-  const tracks = (await activeTracks(db)).map(({spotify_id, position, title, artist, cover, movement, delta, movie_json}) =>
-    ({spotify_id, position, title, artist, cover, movement, delta, movie:movie_json ? JSON.parse(movie_json) : null}));
+  const tracks = (await activeTracks(db)).map(({spotify_id, position, title, artist, cover, movement, delta, movie_json, pending}) =>
+    ({spotify_id, position, title, artist, cover, movement, delta, pending:Boolean(pending),movie:movie_json ? JSON.parse(movie_json) : null}));
   if (tracks.length !== 50) throw Error('INCOMPLETE_RANKING');
-  if (tracks.slice(0,3).some(track=>!track.movie)) return;
+  if (tracks.slice(0,3).some(track=>track.pending||!track.movie)) return;
   const ranking = env.MOOVIBE_RANKING || env.MOOVIBE_DB;
   await ranking.put(SNAPSHOT, JSON.stringify({...state, source_url:SOURCES[state.source], tracks}));
 }
@@ -51,7 +51,9 @@ async function importRanking(env, input, state) {
   const previous = new Map(rows.map(row => [row.spotify_id, row]));
   const sameOrder = ranking.tracks.every(track => previous.get(track.spotify_id)?.position === track.position);
   const sameEdition = sameOrder && state.reference_date === ranking.reference_date && state.source === ranking.source;
+  const newEdition = state.reference_date !== ranking.reference_date;
   const statements = [];
+  if (newEdition) statements.push(query(db, `UPDATE top_global_tracks SET pending=1,failure=NULL,attempted_at=NULL WHERE position IS NOT NULL`));
   if (!sameOrder) statements.push(query(db, 'UPDATE top_global_tracks SET position=NULL WHERE position IS NOT NULL'));
   for (const track of ranking.tracks) {
     const old = previous.get(track.spotify_id);
@@ -118,7 +120,10 @@ async function processOne(env, state, tracks) {
     const song = await independentEvidence(db,row.lrclib_id);
     if (normalizeMusicText(song.title,{stripVersion:false})!==normalizeMusicText(row.title,{stripVersion:false}) ||
         normalizeMusicText(song.artist)!==normalizeMusicText(row.artist)) throw Error('LRCLIB_IDENTITY_MISMATCH');
-    const excludedTmdbIds = state.allow_duplicates ? [] : tracks.filter(track => track.spotify_id !== row.spotify_id && track.tmdb_id).map(track => track.tmdb_id);
+    const excludedTmdbIds = [...new Set([
+      ...(row.tmdb_id?[row.tmdb_id]:[]),
+      ...(state.allow_duplicates ? [] : tracks.filter(track => track.spotify_id !== row.spotify_id && track.tmdb_id).map(track => track.tmdb_id))
+    ].map(Number))];
     const result = await recommendFromCatalog({env,songs:[song],excludedTmdbIds,requireCuration:true});
     movie = movieToLegacy(result.primary);
   } catch (error) {

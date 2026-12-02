@@ -77,10 +77,11 @@ describe('Top 50 Global',()=>{
     await updateTopGlobal(env,{action:'duplicates',allow:true});
     sqlite.exec("UPDATE top_global_tracks SET tmdb_id=8, movie_json='{\"tmdb_id\":8}',pending=0 WHERE position IN (1,2)");
     await updateTopGlobal(env,{action:'regenerate',spotify_id:id(1)});
-    expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie.tmdb_id)).toEqual([8,8]);
+    expect(sqlite.prepare('SELECT tmdb_id FROM top_global_tracks WHERE position IN (1,2) ORDER BY position').all().map((row:any)=>row.tmdb_id)).toEqual([8,8]);
+    expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie.tmdb_id)).toEqual([7,7]);
     await updateTopGlobal(env,{action:'duplicates',allow:false});
     expect(sqlite.prepare('SELECT tmdb_id FROM top_global_tracks WHERE position=2').get()).toMatchObject({tmdb_id:null});
-    expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie?.tmdb_id)).toEqual([8,8]);
+    expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie?.tmdb_id)).toEqual([7,7]);
     await expect(updateTopGlobal(env,{action:'regenerate_all'})).rejects.toThrow('CONFIRMATION_REQUIRED');
   });
 
