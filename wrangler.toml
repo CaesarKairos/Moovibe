@@ -10,7 +10,7 @@ EMBEDDING_DIMENSIONS = "768"
 RECOMMENDER_VERSION = "catalog-v6-metadata-inclusive"
 METADATA_CURATOR_SLOTS = "4"
 GEMINI_PROJECT_LABEL = "Moovibe Recommendations"
-TOP_GLOBAL_DAILY_ATTEMPTS = "1"
+TOP_GLOBAL_DAILY_ATTEMPTS = "3"
 # Defina PIPELINE_WORKER_URL no ambiente Pages. PIPELINE_ADMIN_TOKEN deve ser
 # um secret e ter o mesmo valor de ADMIN_TOKEN no Worker.
 

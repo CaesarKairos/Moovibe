@@ -1,64 +1,65 @@
-export const APPLE_SNAPSHOT = 'ranking:apple:br:v1';
-export const REFRESH_STATUS = 'ranking:apple:br:status:v1';
+import { getSpotifyAccessToken, mapSpotifyTrack } from './spotify.js';
+import { LRCLIB_SEARCH_URL, lrclibHeaders, lrclibThrottle } from './lrclib.js';
+import { scoreTrackMatch } from './music-match.js';
+import { updateTopGlobal } from './top-global.js';
+
+export const REFRESH_STATUS = 'ranking:spotify:global:status:v2';
 export const RANKING_CRON = '0 9 * * *';
-const REGION = 'br';
-const FEED = `https://rss.marketingtools.apple.com/api/v2/${REGION}/music/most-played/50/songs.json`;
+export const GLOBAL_PLAYLIST_ID = '37i9dQZEVXbMDoHDwVN2tF';
+const PLAYLIST_URL = `https://api.spotify.com/v1/playlists/${GLOBAL_PLAYLIST_ID}/tracks?limit=50`;
 
-function providerUrl(value, valid) {
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || !valid(url)) {
-    throw Error('INVALID_PROVIDER_URL');
-  }
-  return url.href;
-}
-
-export function normalizeAppleFeed(data, now = new Date()) {
-  const feed = data?.feed;
-  const published = new Date(feed?.updated);
-  if (feed?.country !== REGION || !Array.isArray(feed.results) || feed.results.length !== 50 ||
-      !Number.isFinite(+published) || +published > +now + 300000) throw Error('INVALID_APPLE_FEED');
+export function normalizeSpotifyGlobal(data, now = new Date()) {
+  const raw = Array.isArray(data?.items) ? data.items : [];
+  if (raw.length !== 50) throw Error('EXPECTED_50_TRACKS');
   const ids = new Set();
-  const tracks = feed.results.map((entry, index) => {
-    const {id, name, artistName, url, artworkUrl100, kind} = entry || {};
-    if (kind !== 'songs' || !/^\d{1,20}$/.test(id) || typeof id !== 'string' || ids.has(id) ||
-        typeof name !== 'string' || !name.trim() || typeof artistName !== 'string' || !artistName.trim()) {
-      throw Error('INVALID_APPLE_TRACK');
-    }
-    const trackUrl = providerUrl(url, u => u.hostname === 'music.apple.com' &&
-      u.pathname.startsWith('/br/') && (u.searchParams.get('i') || u.pathname.split('/').at(-1)) === id);
-    const cover = artworkUrl100 ? providerUrl(artworkUrl100, u => /^is\d+-ssl\.mzstatic\.com$/.test(u.hostname)) : null;
-    ids.add(id);
-    return {position:index+1, track_id:id, spotify_id:null, title:name.trim(), artist:artistName.trim(), url:trackUrl, cover, movie:null};
+  const tracks = raw.map((item,index) => {
+    const mapped=mapSpotifyTrack(item?.track);
+    if (!mapped.provider_id || ids.has(mapped.provider_id) || !mapped.title || !mapped.artist) throw Error('INVALID_SPOTIFY_TRACK');
+    ids.add(mapped.provider_id);
+    return {position:index+1,spotify_id:mapped.provider_id,title:mapped.title,artist:mapped.artist,
+      cover:mapped.album_image_url||null,lrclib_id:null};
   });
-  return {source:'apple', platform:'apple_music', region:'BR', source_url:'https://music.apple.com/br/browse/top-charts',
-    reference_date:published.toISOString().slice(0,10), updated_at:published.toISOString(), collected_at:now.toISOString(), tracks};
+  return {action:'import',authorized:true,source:'playlist',reference_date:now.toISOString().slice(0,10),tracks};
 }
 
-export async function refreshRanking(kv, fetcher = fetch, now = new Date()) {
-  const previous = await kv.get(APPLE_SNAPSHOT, 'json');
-  const status = {source:'apple',region:'BR',last_attempt:now.toISOString(),last_success:previous?.collected_at ?? null,
-    count:previous?.tracks?.length ?? 0,error:null,cron:RANKING_CRON};
-  try {
-    const response = await fetcher(FEED,{signal:AbortSignal.timeout(15000),redirect:'error'});
-    if (!response.ok) throw Error(`APPLE_HTTP_${response.status}`);
-    const candidate = normalizeAppleFeed(await response.json(),now);
-    if (previous?.updated_at && previous.updated_at > candidate.updated_at) throw Error('STALE_APPLE_FEED');
-    if (!previous || previous.updated_at !== candidate.updated_at) {
-      if (previous) {
-        const positions = new Map(previous.tracks.map(track => [track.track_id,track.position]));
-        for (const track of candidate.tracks) {
-          const position = positions.get(track.track_id);
-          if (position) Object.assign(track,{movement:'change',delta:position-track.position});
-        }
-      }
-      await kv.put(APPLE_SNAPSHOT,JSON.stringify(candidate));
+async function globalPlaylist(env, now) {
+  const token=await getSpotifyAccessToken(env);
+  const response=await fetch(PLAYLIST_URL,{headers:{authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error(`SPOTIFY_PLAYLIST_HTTP_${response.status}`);
+  return normalizeSpotifyGlobal(await response.json(),now);
+}
+
+async function lyricsIdentity(track) {
+  await lrclibThrottle();
+  const url=new URL(LRCLIB_SEARCH_URL);url.searchParams.set('track_name',track.title);url.searchParams.set('artist_name',track.artist);
+  const response=await fetch(url,{headers:lrclibHeaders(),signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw Error('LRCLIB_UNAVAILABLE');
+  const candidates=await response.json();
+  const best=(Array.isArray(candidates)?candidates:[]).filter(item=>item?.plainLyrics&&item?.id!=null)
+    .map(item=>({item,score:scoreTrackMatch(track,{title:item.trackName,artist:item.artistName})}))
+    .sort((a,b)=>b.score-a.score)[0];
+  if(!best||best.score<.82)throw Error('LRCLIB_EVIDENCE_UNAVAILABLE');
+  return String(best.item.id);
+}
+
+export async function refreshGlobalRanking(env, now = new Date()) {
+  const ranking=env.MOOVIBE_RANKING||env.MOOVIBE_DB;
+  const status={source:'spotify',region:'GLOBAL',last_attempt:now.toISOString(),last_success:null,count:0,error:null,cron:RANKING_CRON,top_three_ready:false};
+  try{
+    const input=await globalPlaylist(env,now);
+    for(const track of input.tracks.slice(0,3))track.lrclib_id=await lyricsIdentity(track);
+    await updateTopGlobal(env,input);
+    for(let i=0;i<3;i++){
+      const current=await env.MOOVIBE_LIBRARY.prepare('SELECT COUNT(*) n FROM top_global_tracks WHERE position BETWEEN 1 AND 3 AND tmdb_id IS NOT NULL').first();
+      if(Number(current?.n)===3)break;
+      await updateTopGlobal(env,{action:'process'});
     }
-    status.last_success = now.toISOString();
-    status.count = candidate.tracks.length;
-  } catch (error) {
-    status.error = /^(APPLE_HTTP_\d{3}|INVALID_[A-Z_]+|STALE_APPLE_FEED)$/.test(error?.message)
-      ? error.message : 'APPLE_REFRESH_FAILED';
-  }
-  await kv.put(REFRESH_STATUS,JSON.stringify(status));
+    const ready=await env.MOOVIBE_LIBRARY.prepare('SELECT COUNT(*) n FROM top_global_tracks WHERE position BETWEEN 1 AND 3 AND tmdb_id IS NOT NULL').first();
+    status.top_three_ready=Number(ready?.n)===3;
+    status.count=input.tracks.length;
+    if(!status.top_three_ready)throw Error('TOP_THREE_MOVIES_PENDING');
+    status.last_success=new Date().toISOString();
+  }catch(error){status.error=/^[A-Z][A-Z_0-9]+$/.test(String(error?.message||error))?String(error.message):'GLOBAL_REFRESH_FAILED';}
+  await ranking.put(REFRESH_STATUS,JSON.stringify(status));
   return status;
 }

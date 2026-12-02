@@ -1,9 +1,8 @@
-import { refreshRanking } from '../../functions/_lib/ranking-refresh.js';
-
 export default {
-  async scheduled(_controller, env) {
-    const result = await refreshRanking(env.MOOVIBE_RANKING);
-    console.log(JSON.stringify({event:'ranking_refresh', ...result}));
-    if (result.error) throw Error(result.error);
+  async scheduled(_controller,env){
+    const response=await fetch(env.RANKING_REFRESH_URL,{method:'POST',headers:{authorization:`Bearer ${env.RANKING_REFRESH_TOKEN}`},signal:AbortSignal.timeout(120000)});
+    const result=await response.json().catch(()=>({error:`HTTP_${response.status}`}));
+    console.log(JSON.stringify({event:'ranking_refresh',status:response.status,...result}));
+    if(!response.ok)throw Error(result.error||`HTTP_${response.status}`);
   }
 };

@@ -36,6 +36,7 @@ async function publish(env) {
   const tracks = (await activeTracks(db)).map(({spotify_id, position, title, artist, cover, movement, delta, movie_json}) =>
     ({spotify_id, position, title, artist, cover, movement, delta, movie:movie_json ? JSON.parse(movie_json) : null}));
   if (tracks.length !== 50) throw Error('INCOMPLETE_RANKING');
+  if (tracks.slice(0,3).some(track=>!track.movie)) return;
   const ranking = env.MOOVIBE_RANKING || env.MOOVIBE_DB;
   await ranking.put(SNAPSHOT, JSON.stringify({...state, source_url:SOURCES[state.source], tracks}));
 }
@@ -106,7 +107,7 @@ async function processOne(env, state, tracks) {
   const attempts = state.budget_day === day ? state.attempts : 0;
   if (attempts >= dailyLimit(env)) throw Error('DAILY_BUDGET_UNAVAILABLE');
   const row = tracks.filter(track => track.pending && track.lrclib_id && !track.attempted_at?.startsWith(day))
-    .sort((a,b) => a.spotify_id.localeCompare(b.spotify_id))[0];
+    .sort((a,b) => (a.position??51)-(b.position??51)||a.spotify_id.localeCompare(b.spotify_id))[0];
   if (!row) return;
   await db.batch([
     query(db, 'UPDATE top_global_state SET budget_day=?,attempts=? WHERE id=1',day,attempts+1),

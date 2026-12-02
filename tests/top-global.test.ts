@@ -28,7 +28,8 @@ function setup() {
     TOP_GLOBAL_DAILY_ATTEMPTS:'1',
   };
   const snapshot = () => env.MOOVIBE_DB.get(SNAPSHOT);
-  return {sqlite,env,snapshot};
+  const readyTopThree=()=>sqlite.exec(`UPDATE top_global_tracks SET tmdb_id=7,movie_json='{"tmdb_id":7,"title":"Film"}',pending=0 WHERE position BETWEEN 1 AND 3`);
+  return {sqlite,env,snapshot,readyTopThree};
 }
 
 describe('Top 50 Global',()=>{
@@ -40,8 +41,11 @@ describe('Top 50 Global',()=>{
   });
 
   it('publishes an initial snapshot, persists associations and tracks reentry without calling AI',async()=>{
-    const {sqlite,env,snapshot}=setup();
+    const {sqlite,env,snapshot,readyTopThree}=setup();
     await updateTopGlobal(env,feed());
+    expect(await snapshot()).toBeNull();
+    readyTopThree();
+    await updateTopGlobal(env,{action:'resume'});
     const initial=await snapshot();
     expect(initial.tracks).toHaveLength(50);
     expect(initial.tracks[0].movement).toBeNull();
@@ -49,34 +53,43 @@ describe('Top 50 Global',()=>{
       .run(JSON.stringify({tmdb_id:7,title:'Film'}),id(1));
     const next=[2,1,...Array.from({length:47},(_,i)=>i+3),51];
     await updateTopGlobal(env,feed(next,'2026-01-02'));
+    expect((await snapshot()).tracks[0].spotify_id).toBe(id(1));
+    readyTopThree();
+    await updateTopGlobal(env,{action:'resume'});
     const updated=await snapshot();
-    expect(updated.tracks[0].delta).toBe(1);
+    expect(updated.tracks[0].spotify_id).toBe(id(2));
     expect(updated.tracks[1].movie.tmdb_id).toBe(7);
     expect(updated.tracks[49].movement).toBe('NEW');
     await updateTopGlobal(env,feed(next,'2026-01-02'));
     expect(await snapshot()).toEqual(updated);
     await updateTopGlobal(env,feed(undefined,'2026-01-03'));
+    readyTopThree();
+    await updateTopGlobal(env,{action:'resume'});
     expect((await snapshot()).tracks[49].movement).toBe('RE');
     await expect(updateTopGlobal(env,feed(next,'2026-01-02'))).rejects.toThrow('STALE_RANKING');
     expect((await snapshot()).reference_date).toBe('2026-01-03');
   });
 
   it('allows duplicate films by choice and resolves conflicts without replacing the first owner',async()=>{
-    const {sqlite,env,snapshot}=setup();
+    const {sqlite,env,snapshot,readyTopThree}=setup();
     await updateTopGlobal(env,feed());
+    readyTopThree();
     await updateTopGlobal(env,{action:'duplicates',allow:true});
     sqlite.exec("UPDATE top_global_tracks SET tmdb_id=8, movie_json='{\"tmdb_id\":8}',pending=0 WHERE position IN (1,2)");
     await updateTopGlobal(env,{action:'regenerate',spotify_id:id(1)});
     expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie.tmdb_id)).toEqual([8,8]);
     await updateTopGlobal(env,{action:'duplicates',allow:false});
-    expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie?.tmdb_id)).toEqual([8,undefined]);
+    expect(sqlite.prepare('SELECT tmdb_id FROM top_global_tracks WHERE position=2').get()).toMatchObject({tmdb_id:null});
+    expect((await snapshot()).tracks.slice(0,2).map((t:any)=>t.movie?.tmdb_id)).toEqual([8,8]);
     await expect(updateTopGlobal(env,{action:'regenerate_all'})).rejects.toThrow('CONFIRMATION_REQUIRED');
   });
 
   it('serves the last snapshot from KV during D1 unavailability',async()=>{
-    const {env}=setup();
+    const {env,readyTopThree}=setup();
     expect((await onRequestGet({env})).status).toBe(503);
     await updateTopGlobal(env,feed());
+    readyTopThree();
+    await updateTopGlobal(env,{action:'resume'});
     const response=await onRequestGet({env:{MOOVIBE_DB:env.MOOVIBE_DB}});
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({tracks:expect.arrayContaining([expect.objectContaining({position:1})])});
@@ -97,7 +110,7 @@ describe('Top 50 Global',()=>{
       const result=await updateTopGlobal(env,{action:'process'});
       if (!('tracks' in result)) throw Error('Missing processing status');
       expect(result.tracks[0].failure).toBe('LRCLIB_UNAVAILABLE');
-      expect((await snapshot()).tracks).toHaveLength(50);
+      expect(await snapshot()).toBeNull();
       await expect(updateTopGlobal(env,{action:'process'})).rejects.toThrow('DAILY_BUDGET_UNAVAILABLE');
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {vi.unstubAllGlobals();}
