@@ -6,7 +6,7 @@ import { overallGeminiState,runGeminiHealth } from '../../_lib/gemini-health.js'
 import { cachedProductivity } from '../../_lib/admin-productivity.js';
 import { requestPipelineControl } from '../../_lib/pipeline-control-client.js';
 import { topGlobalStatus, updateTopGlobal } from '../../_lib/top-global.js';
-import { REFRESH_STATUS, refreshRanking } from '../../_lib/ranking-refresh.js';
+import { REFRESH_STATUS, refreshGlobalRanking } from '../../_lib/ranking-refresh.js';
 import { topGlobalAdminMarkup, topGlobalAdminScript } from '../../_lib/top-global-admin.js';
 
 const COOKIE='moovibe_admin';
@@ -60,7 +60,7 @@ export async function onRequest({request,env,params}){if(!env.ADMIN_PATH_SECRET|
    if(raw.length>96000)return response({error:'payload_too_large'},413);
    const body=JSON.parse(raw);
    if(body.action==='refresh') {
-    const refresh=await refreshRanking(ranking);
+    const refresh=await refreshGlobalRanking(env);
     return response({refresh},refresh.error?502:200);
    }
    return response(await updateTopGlobal(env,body));
