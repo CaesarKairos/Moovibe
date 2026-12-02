@@ -1,4 +1,3 @@
-import { getSpotifyAccessToken, mapSpotifyTrack } from './spotify.js';
 import { LRCLIB_SEARCH_URL, lrclibHeaders, lrclibThrottle } from './lrclib.js';
 import { scoreTrackMatch } from './music-match.js';
 import { updateTopGlobal } from './top-global.js';
@@ -6,27 +5,29 @@ import { updateTopGlobal } from './top-global.js';
 export const REFRESH_STATUS = 'ranking:spotify:global:status:v2';
 export const RANKING_CRON = '0 9 * * *';
 export const GLOBAL_PLAYLIST_ID = '37i9dQZEVXbMDoHDwVN2tF';
-const PLAYLIST_URL = `https://api.spotify.com/v1/playlists/${GLOBAL_PLAYLIST_ID}/tracks?limit=50`;
+const PLAYLIST_URL = `https://open.spotify.com/embed/playlist/${GLOBAL_PLAYLIST_ID}`;
 
 export function normalizeSpotifyGlobal(data, now = new Date()) {
-  const raw = Array.isArray(data?.items) ? data.items : [];
+  const entity=data?.props?.pageProps?.state?.data?.entity;
+  const raw = entity?.id===GLOBAL_PLAYLIST_ID&&entity?.name==='Top 50 - Global'&&Array.isArray(entity?.trackList)?entity.trackList:[];
   if (raw.length !== 50) throw Error('EXPECTED_50_TRACKS');
   const ids = new Set();
   const tracks = raw.map((item,index) => {
-    const mapped=mapSpotifyTrack(item?.track);
-    if (!mapped.provider_id || ids.has(mapped.provider_id) || !mapped.title || !mapped.artist) throw Error('INVALID_SPOTIFY_TRACK');
-    ids.add(mapped.provider_id);
-    return {position:index+1,spotify_id:mapped.provider_id,title:mapped.title,artist:mapped.artist,
-      cover:mapped.album_image_url||null,lrclib_id:null};
+    const spotify_id=String(item?.uri||'').match(/^spotify:track:([A-Za-z0-9]{22})$/)?.[1];
+    const title=String(item?.title||'').trim(),artist=String(item?.subtitle||'').split(/,|\u00a0/)[0].trim();
+    if (!spotify_id || ids.has(spotify_id) || !title || !artist) throw Error('INVALID_SPOTIFY_TRACK');
+    ids.add(spotify_id);
+    return {position:index+1,spotify_id,title,artist,cover:null,lrclib_id:null};
   });
   return {action:'import',authorized:true,source:'playlist',reference_date:now.toISOString().slice(0,10),tracks};
 }
 
 async function globalPlaylist(env, now) {
-  const token=await getSpotifyAccessToken(env);
-  const response=await fetch(PLAYLIST_URL,{headers:{authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});
+  const response=await fetch(PLAYLIST_URL,{headers:{'user-agent':'Mozilla/5.0 (compatible; Moovibe/1.0)'},signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw Error(`SPOTIFY_PLAYLIST_HTTP_${response.status}`);
-  return normalizeSpotifyGlobal(await response.json(),now);
+  const html=await response.text(),start=html.indexOf('{',html.indexOf('__NEXT_DATA__')),end=html.indexOf('</script>',start);
+  if(start<0||end<0)throw Error('INVALID_SPOTIFY_EMBED');
+  return normalizeSpotifyGlobal(JSON.parse(html.slice(start,end)),now);
 }
 
 async function lyricsIdentity(track) {
