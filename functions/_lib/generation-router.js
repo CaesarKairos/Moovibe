@@ -81,6 +81,14 @@ export function createRecommendationGenerator(env, { requestId, maxAttempts = 12
           model = result.model;
           totalAttempts += result.attemptedModels?.length || 1;
           attemptsCounted = true;
+          const firstInvalid = validationError(validate(result.data));
+          if (firstInvalid && totalAttempts < limit) {
+            const correction=`${system}\n\nYour previous JSON was rejected: ${firstInvalid.message}. Produce a fully corrected JSON response. Re-check every language, grounding, naming, and schema requirement; do not defend or reuse invalid prose.`;
+            gemini.maxModels = 1;
+            result = await gemini.generateJson({ system:correction, prompt, schema, temperature:Math.min(temperature,0.15) });
+            model = result.model;
+            totalAttempts += result.attemptedModels?.length || 1;
+          }
         } else {
           const apiKey = env.XAI_API_KEY || env.GROQ_API_KEY;
           const groqModel = env.RECOMMENDATION_GROQ_MODEL || env.MOVIE_GENERATION_MODEL || 'openai/gpt-oss-120b';

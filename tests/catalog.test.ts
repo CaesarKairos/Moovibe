@@ -23,6 +23,11 @@ class Statement {
 const profileData={moods:['melancholic'],themes:['memory'],atmosphere:['dreamlike'],pace:'slow',emotional_valence:.3,energy:.4,intimacy:.8,surrealism:.4,darkness:.5,humor:.1,romanticism:.4,narrative_density:.6,melancholy_level:.8,tension_level:.3,confidence:.9};
 const invalidCuration={primary_tmdb_id:999999,alternative_tmdb_ids:[999998,999997],justification:'external invention',vibe_title:'T',tags:['a','b','c','d'],alternative_calls:['x','y']};
 const validProfile=()=>({model:'m',data:profileData});
+const validCurationForPrompt=(prompt:string)=>{
+  const candidates=JSON.parse(prompt.slice(prompt.lastIndexOf('\n[')+1));
+  const [primary,...alternatives]=candidates;
+  return {model:'m',data:{primary_tmdb_id:primary.tmdb_id,alternative_tmdb_ids:alternatives.slice(0,2).map((candidate:any)=>candidate.tmdb_id),justification:`${primary.title} follows a character facing a concrete conflict whose choices make memory, attachment, and change carry visible consequences. A approaches that same problem from an intimate musical perspective: its speaker tries to understand what remains emotionally unresolved instead of treating longing as a decorative mood. The connection rests on the pressure both works place on a person who must decide whether to preserve an old bond or accept what it now costs. In ${primary.title}, that tension becomes action within relationships and produces consequences for the character; in A, it is voiced as an internal contradiction between holding on and moving forward. The film and song therefore meet through an identifiable shared dilemma, while each reveals a different side of its emotional cost.`,vibe_title:'CONCRETE DILEMMA',tags:['MEMORY','CHOICE','ATTACHMENT','CHANGE'],alternative_calls:['A different consequence','A different perspective']}};
+};
 
 const makeEnv=(db:Database.Database)=>{
   const MOVIE_VECTORS={query:vi.fn(async()=>({matches:[{id:'1',score:.9}]})),upsert:vi.fn()};
@@ -48,8 +53,8 @@ beforeEach(()=>{
   seedMovies(db,5);
   generateJson.mockReset(); embed.mockReset();
   embed.mockResolvedValue(Array(768).fill(0.01));
-  generateJson.mockImplementation(async({schema}:any)=>{
-    if(schema?.properties?.primary_tmdb_id) return {model:'m',data:invalidCuration};
+  generateJson.mockImplementation(async({schema,prompt}:any)=>{
+    if(schema?.properties?.primary_tmdb_id) return validCurationForPrompt(prompt);
     return validProfile();
   });
 });
@@ -108,20 +113,13 @@ describe('hybrid recommendation flow',()=>{
       returnMetadata:'indexed'
     });
   });
-  it('restricts Gemini to the candidate set and falls back deterministically on an external id',async()=>{
+  it('rejects an invented external id instead of emitting a deterministic curation',async()=>{
     const {env}=makeEnv(db);
-    const result=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});
-    // All ids come from the catalog, never invented.
-    expect(result.candidate_ids.every(id=>id>=1&&id<=5)).toBe(true);
-    // Gemini proposed 999999 (outside the set) → deterministic fallback.
-    expect(result.primary.tmdb_id).toBe(result.candidate_ids[0]);
-    expect(result.alternatives.map((a:any)=>a.tmdb_id)).toEqual(result.candidate_ids.slice(1,3));
-    expect(result.candidate_ids.length).toBeLessThanOrEqual(100);
-    expect(result.diagnostics.final_count).toBe(result.candidate_count);
+    generateJson.mockImplementation(async({schema}:any)=>schema?.properties?.primary_tmdb_id?{model:'m',data:invalidCuration}:validProfile());
+    await expect(recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'})).rejects.toMatchObject({name:'RecommendationGenerationError',stage:'final_curation'});
   });
-  it('filters recent primary ids before Gemini and keeps the deterministic fallback eligible',async()=>{
+  it('filters recent primary ids before AI curation',async()=>{
     const {env}=makeEnv(db);
-    generateJson.mockImplementation(async({schema}:any)=>schema?.properties?.primary_tmdb_id?{model:'m',data:{primary_tmdb_id:1,alternative_tmdb_ids:[2,3],justification:'attempted repeat',vibe_title:'V',tags:['a','b','c','d'],alternative_calls:['x','y']}}:validProfile());
     const result=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en',history:{specific:[1],global:[],available:true} as any});
     const prompt=generateJson.mock.calls.find(c=>c[0]?.schema?.properties?.primary_tmdb_id)?.[0].prompt as string;
     expect(result.candidate_ids).not.toContain(1);
@@ -213,16 +211,11 @@ describe('hybrid recommendation flow',()=>{
     const result=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'pt'});
     expect(result.curation).toMatchObject({primary_tmdb_id:1,alternative_tmdb_ids:[2,3],justification:valid.justification});
   });
-  it('replaces only a justification that names an alternative and preserves all chosen ids',async()=>{
+  it('rejects a justification that discusses an alternative instead of replacing it with fallback prose',async()=>{
     const {env}=makeEnv(db);
     const contaminated={primary_tmdb_id:1,alternative_tmdb_ids:[2,3],justification:'Film 1 combina com a música; como alternativas, fIlM—2 e Film 3 seguem a mesma vibe. A memória e a intimidade aparecem em imagens de grande delicadeza, enquanto o ritmo pausado amplia cada gesto e transforma a contenção em tensão. A narrativa acompanha uma pessoa diante de escolhas difíceis, sem oferecer respostas fáceis; esse movimento conversa com a hesitação presente nas canções e com a tentativa de encontrar um lugar próprio. A fotografia discreta sustenta essa leitura sem recorrer a efeitos grandiosos.',vibe_title:'V',tags:['a','b','c','d'],alternative_calls:['Film 2 para outra textura','Film 3 para outra energia']};
     generateJson.mockImplementation(async({schema}:any)=>schema?.properties?.primary_tmdb_id?{model:'m',data:contaminated}:validProfile());
-    const result=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'pt'});
-    expect(result.curation.primary_tmdb_id).toBe(1);
-    expect(result.curation.alternative_tmdb_ids).toEqual([2,3]);
-    expect(result.curation.justification).not.toBe(contaminated.justification);
-    expect(result.curation.justification.toLowerCase()).not.toContain('film 2');
-    expect(result.curation.justification.toLowerCase()).not.toContain('film 3');
+    await expect(recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'pt'})).rejects.toMatchObject({name:'RecommendationGenerationError',stage:'final_curation'});
   });
   it('accepts a valid curation whose ids are inside the generated set',async()=>{
     const {env}=makeEnv(db);
@@ -240,7 +233,7 @@ describe('hybrid recommendation flow',()=>{
   it('hydrates stills only for the primary selected movie',async()=>{
     const {env}=makeEnv(db);env.TMDB_API_KEY='tmdb';
     const cache=new Map<string,string>();env.MOOVIBE_DB={get:async(k:string)=>cache.has(k)?JSON.parse(cache.get(k)!):null,put:async(k:string,v:string)=>cache.set(k,v)};
-    generateJson.mockImplementation(async({schema}:any)=>schema?.properties?.primary_tmdb_id?{model:'m',data:{primary_tmdb_id:1,alternative_tmdb_ids:[2,3],justification:'This film gives the songs a specific emotional counterpart through its restrained rhythm and an intimate narrative arc. Its themes of memory and change echo the supplied musical profile, while the measured visual style keeps the recommendation grounded in details present in the catalog rather than invented scenes. The film’s tension develops gradually, creating a useful contrast with the songs’ more immediate emotional pulse. That contrast makes the match distinctive and explains why this title belongs beside the selected tracks. '.repeat(2),vibe_title:'V',tags:['a','b','c','d'],alternative_calls:['x','y']}}:validProfile());
+    generateJson.mockImplementation(async({schema,prompt}:any)=>schema?.properties?.primary_tmdb_id?validCurationForPrompt(prompt):validProfile());
     const fetchMock=vi.fn(async(input:RequestInfo|URL)=>{
       const url=new URL(String(input));
       if(url.pathname.endsWith('/images'))return new Response(JSON.stringify({posters:[],backdrops:[{file_path:'/still.jpg',width:1920,height:1080}]}));
@@ -316,6 +309,7 @@ describe('rich final curation contract',()=>{
     expect(validateCurationLanguage('O filme Fast X encontra as músicas em uma tensão familiar.',[{title:'Fast X'}],{},'pt-BR')).toMatchObject({ok:true});
     expect(validateCurationLanguage('Patience se aproxima de reflective.',[],{themes:['patience'],moods:['reflective']},'pt-BR')).toMatchObject({ok:false});
     expect(validateCurationLanguage('A família aproxima o filme das faixas, que tratam da paciência e de um olhar reflexivo.',[{themes:['family']}],{themes:['patience'],moods:['reflective']},'pt-BR')).toMatchObject({ok:true});
+    expect(validateCurationLanguage('Em Filme, when danger mounts at home and his reign is tested, both friends must make impossible decisions to save their kind.',[{title:'Filme'}],{},'pt-BR')).toMatchObject({ok:false,error:expect.stringContaining('English')});
   });
   it('gives the curator bounded visual style and keyword context',()=>{
     const candidate:any=compactCandidate({tmdb_id:1,title:'Film',overview:'x'.repeat(900),keywords:['a','b','c','d','e','f','g'],enrichment:{moods:['m'],themes:['t'],atmosphere:['a'],visual_style:['one','two','three','four','five']}});

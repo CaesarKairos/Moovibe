@@ -144,6 +144,10 @@ export function validateCurationLanguage(text,candidates=[],profile={},lang='en'
   if(/\b(?:very[\s_-]*)?(?:slow|medium|fast|moderate)\b/i.test(withoutTitles))return{ok:false,error:'justification exposes an internal pace label'};
   if(!/^en(?:-|$)/i.test(lang)) {
     const output=normalizeSignal(withoutTitles);
+    if(/^pt(?:-|$)/i.test(lang)) {
+      const englishWords=output.match(/\b(?:the|this|that|these|those|with|from|into|through|when|while|where|which|whose|his|her|their|must|does|not|only|both|between|toward|away|home|dream|danger|save|kind)\b/g)||[];
+      if(englishWords.length>=4)return{ok:false,error:'justification contains an English passage in Portuguese output'};
+    }
     const signals=['moods','themes','atmosphere'].flatMap(key=>[
       ...(Array.isArray(profile[key])?profile[key]:[]),
       ...candidates.flatMap(candidate=>Array.isArray(candidate[key])?candidate[key]:[])
@@ -175,11 +179,11 @@ export function buildFallbackJustification(profile,movie,lang='en',songs=[]) {
   return `In ${title}, ${overview} That specific situation—not a general similarity of mood—is the point of contact with ${named}. The songs approach the conflict from the inside, giving a voice to an experience that produces visible choices and consequences in the film. The recommendation rests on this concrete correspondence between what the characters must live through and what the music tries to understand. ${title} therefore does more than illustrate the tracks: it shows what can happen when their emotional problem must be faced through an actual relationship, decision, or loss.`;
 }
 
-function keepJustificationPrimaryOnly(curation,slate,lang,profile,songs=[]) {
+function keepJustificationPrimaryOnly(curation,slate) {
   const byId=new Map(slate.map(movie=>[Number(movie.tmdb_id),movie]));
   const alternatives=curation.alternative_tmdb_ids.map(id=>byId.get(Number(id))).filter(Boolean);
   if(!alternatives.some(movie=>mentionsTitle(curation.justification,movie.title)))return curation;
-  return {...curation,justification:buildFallbackJustification(profile,byId.get(Number(curation.primary_tmdb_id)),lang,songs)};
+  throw new Error('INVALID_GENERATION_OUTPUT justification must discuss only the primary film');
 }
 
 /**
@@ -339,6 +343,8 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       if(isWeakJustification(data.justification))return{ok:false,error:'justification is generic or not interpretive'};
       const primary=curationCandidates.find(candidate=>Number(candidate.tmdb_id)===Number(data.primary_tmdb_id));
       if(!primary||!mentionsTitle(data.justification,primary.title))return{ok:false,error:'justification must name the primary film'};
+      const alternatives=Array.isArray(data.alternative_tmdb_ids)?data.alternative_tmdb_ids.map(id=>curationCandidates.find(candidate=>Number(candidate.tmdb_id)===Number(id))).filter(Boolean):[];
+      if(alternatives.some(candidate=>mentionsTitle(data.justification,candidate.title)))return{ok:false,error:'justification must discuss only the primary film'};
       const identifiableSongs=songs.map(song=>String(song?.title||'').trim()).filter(title=>normalizedTitle(title).length>=3);
       if(identifiableSongs.length&&!identifiableSongs.some(title=>mentionsTitle(data.justification,title)))return{ok:false,error:'justification must name at least one supplied song'};
       const presentationText=[data.justification,data.vibe_title,...(Array.isArray(data.tags)?data.tags:[]),...(Array.isArray(data.alternative_calls)?data.alternative_calls:[])].join(' ');
@@ -350,7 +356,7 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       try{validateCuration(data,curationCandidates,historical.forbidden_primary_ids);return{ok:true};}catch(error){return{ok:false,error:error.message};}
     };
     const evidenceKeys=await Promise.all(songs.map(async song=>sha256(JSON.stringify({lyrics:song.lyrics_hash||await sha256(song.lyrics||''),acoustic:song.acoustic_features||null,basis:song.analysis_basis||'LYRICAL'}))));
-    const curationKey=`recommendation-curation:v3:${await sha256(JSON.stringify({lang,profile:presentationProfile,evidenceKeys,candidates:curationCandidates,forbidden:historical.forbidden_primary_ids,contract:'curation-v3-grounded'}))}`;
+    const curationKey=`recommendation-curation:v4:${await sha256(JSON.stringify({lang,profile:presentationProfile,evidenceKeys,candidates:curationCandidates,forbidden:historical.forbidden_primary_ids,contract:'curation-v4-ai-required-monolingual'}))}`;
     let result=null,curationCacheHit=false;
     if(env.MOOVIBE_DB)try{
       const cached=await env.MOOVIBE_DB.get(curationKey,'json');
@@ -367,17 +373,12 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       if(env.MOOVIBE_DB)try{await env.MOOVIBE_DB.put(curationKey,JSON.stringify({data:result.data,provider:result.provider,model:result.model}),{expirationTtl:60*60*6});}catch(error){console.warn(JSON.stringify({event:'curation_cache_write_failed',request_id:requestId,stage:'final_curation',error_class:error?.constructor?.name||'Error'}));}
     }
     await writeAudit(env,{request_id:requestId,timestamp:new Date().toISOString(),stage:'final_curation',provider:result.provider,model:result.model,attempts:result.attempts,cache_hit:curationCacheHit,input:curatorPrompt,system_prompt:curatorSystem,output:result.data,success:true});
-    curation=keepJustificationPrimaryOnly(validateCuration(result.data,curationCandidates,historical.forbidden_primary_ids),curationSlate,lang,analysis.data,songs);
+    curation=keepJustificationPrimaryOnly(validateCuration(result.data,curationCandidates,historical.forbidden_primary_ids),curationSlate);
     diagnostics.curation_cache_hit=curationCacheHit;
     if(isWeakJustification(curation.justification))console.warn(JSON.stringify({event:'weak_justification',request_id:requestId,length:String(curation.justification||'').length}));
   } catch(error) {
     await writeAudit(env,{request_id:requestId,timestamp:new Date().toISOString(),stage:'final_curation',provider:error?.provider||'multiple',attempts:error?.attempts,success:false,error:String(error?.message||error)});
-    if (requireCuration) throw error;
-    // Deterministic fallback: never search externally for a replacement.
-    const fallbackLocale=lang==='pt'?'pt-BR':lang;
-    const fallback=FALLBACK_ALTERNATIVE_CALLS[fallbackLocale]||FALLBACK_ALTERNATIVE_CALLS.en;
-    const fallbackPresentation=FALLBACK_PRESENTATION[fallbackLocale]||FALLBACK_PRESENTATION.en;
-    curation={primary_tmdb_id:Number(curationSlate[0].tmdb_id),alternative_tmdb_ids:curationSlate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,curationSlate[0],lang,songs),vibe_title:fallbackPresentation.vibe_title,tags:fallbackPresentation.tags,alternative_calls:fallback};
+    throw error;
   }
   const byId=new Map(slate.map(m=>[Number(m.tmdb_id),m]));
   const selected=[byId.get(curation.primary_tmdb_id),...curation.alternative_tmdb_ids.map(id=>byId.get(id))].filter(Boolean);

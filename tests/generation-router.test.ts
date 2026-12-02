@@ -35,6 +35,22 @@ function makeDb() {
 afterEach(() => vi.restoreAllMocks());
 
 describe('recommendation provider failover', () => {
+  it('asks Gemini to correct an invalid response before failing over',async()=>{
+    const {db,sqlite}=makeDb();let calls=0;const systems:string[]=[];
+    const originalFetch=globalThis.fetch;
+    globalThis.fetch=(async(_input:RequestInfo|URL,init?:RequestInit)=>{
+      calls++;const body=JSON.parse(String(init?.body||'{}'));systems.push(body.systemInstruction?.parts?.[0]?.text||'');
+      const data=calls===1?{}:{moods:['specific']};
+      return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(data)}]}}]}),{status:200,headers:{'content-type':'application/json'}});
+    }) as typeof fetch;
+    try{
+      const generator=createRecommendationGenerator({MOOVIBE_LIBRARY:db,GEMINI_API_KEY:'test'} as any,{requestId:'correction-test'});
+      const result=await generator.generateJson({stage:'final_curation',system:'Return valid JSON.',prompt:'Evidence',schema:{type:'object',properties:{moods:{type:'array'}},required:['moods']},validate:(data:any)=>data?.moods?.length?{ok:true}:{ok:false,error:'missing grounded moods'}});
+      expect(result).toMatchObject({provider:'gemini',data:{moods:['specific']},attempts:2});
+      expect(systems[1]).toContain('previous JSON was rejected');
+    }finally{globalThis.fetch=originalFetch;sqlite.close();}
+  });
+
   it('uses the authenticated pipeline relay when Pages has no Groq secret', async () => {
     const { db, sqlite } = makeDb();
     const requests: string[] = [];
