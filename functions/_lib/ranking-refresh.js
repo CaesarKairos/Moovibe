@@ -1,11 +1,40 @@
 import { LRCLIB_SEARCH_URL, lrclibHeaders, lrclibThrottle } from './lrclib.js';
-import { scoreTrackMatch } from './music-match.js';
+import { scoreTrackMatch, selectBestTrack } from './music-match.js';
 import { updateTopGlobal } from './top-global.js';
 
 export const REFRESH_STATUS = 'ranking:spotify:global:status:v2';
 export const RANKING_CRON = '0 3 * * *';
 export const GLOBAL_PLAYLIST_ID = '37i9dQZEVXbMDoHDwVN2tF';
 const PLAYLIST_URL = `https://open.spotify.com/embed/playlist/${GLOBAL_PLAYLIST_ID}`;
+const APPLE_SEARCH_URL = 'https://itunes.apple.com/search';
+
+const largeAppleArtwork = value => String(value||'').replace(/\d+x\d+bb(?=\.[a-z]+(?:\?|$))/i,'600x600bb');
+
+export async function appleArtworkForTrack(track) {
+  const url=new URL(APPLE_SEARCH_URL);
+  url.searchParams.set('term',`${track.title} ${track.artist}`);
+  url.searchParams.set('entity','song');url.searchParams.set('limit','20');url.searchParams.set('country','US');
+  const response=await fetch(url,{headers:{accept:'application/json'},signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw Error(`APPLE_SEARCH_HTTP_${response.status}`);
+  const data=await response.json();
+  const best=selectBestTrack(track,(Array.isArray(data?.results)?data.results:[]).map(item=>({
+    ...item,title:item.trackName,artist:item.artistName,album:item.collectionName,
+    duration:item.trackTimeMillis?item.trackTimeMillis/1000:null
+  })));
+  const cover=largeAppleArtwork(best?.artworkUrl100);
+  return /^https:\/\/[^/]*\.mzstatic\.com\//i.test(cover)?cover:null;
+}
+
+export async function enrichAppleArtwork(tracks) {
+  const enriched=[];
+  for(let offset=0;offset<tracks.length;offset+=5){
+    const batch=tracks.slice(offset,offset+5);
+    enriched.push(...await Promise.all(batch.map(async track=>{
+      try{return {...track,cover:await appleArtworkForTrack(track)}}catch{return track}
+    })));
+  }
+  return enriched;
+}
 
 export function normalizeSpotifyGlobal(data, now = new Date()) {
   const entity=data?.props?.pageProps?.state?.data?.entity;
@@ -48,6 +77,7 @@ export async function refreshGlobalRanking(env, now = new Date()) {
   const status={source:'spotify',region:'GLOBAL',last_attempt:now.toISOString(),last_success:null,count:0,error:null,cron:RANKING_CRON,top_three_ready:false};
   try{
     const input=await globalPlaylist(env,now);
+    input.tracks=await enrichAppleArtwork(input.tracks);
     for(const track of input.tracks.slice(0,3))track.lrclib_id=await lyricsIdentity(track);
     await updateTopGlobal(env,input);
     for(let i=0;i<3;i++){
@@ -58,6 +88,8 @@ export async function refreshGlobalRanking(env, now = new Date()) {
     const ready=await env.MOOVIBE_LIBRARY.prepare('SELECT COUNT(*) n FROM top_global_tracks WHERE position BETWEEN 1 AND 3 AND tmdb_id IS NOT NULL').first();
     status.top_three_ready=Number(ready?.n)===3;
     status.count=input.tracks.length;
+    status.artwork_source='apple';
+    status.artwork_count=input.tracks.filter(track=>track.cover).length;
     if(!status.top_three_ready)throw Error('TOP_THREE_MOVIES_PENDING');
     status.last_success=new Date().toISOString();
   }catch(error){status.error=/^[A-Z][A-Z_0-9]+$/.test(String(error?.message||error))?String(error.message):'GLOBAL_REFRESH_FAILED';}

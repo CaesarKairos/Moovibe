@@ -10,7 +10,7 @@ export const topGlobalAdminMarkup = `
   <label><input type="checkbox" id="top-global-authorized"> Tenho autorização para armazenar e publicar estes dados.</label>
   <div class="toolbar">
     <button type="button" data-top-global="import">Atualizar ranking agora</button>
-    <button type="button" data-top-global="refresh">Atualizar Apple Music Brasil agora</button>
+    <button type="button" data-top-global="refresh">Atualizar Spotify Global + capas Apple agora</button>
     <button type="button" data-top-global="probe">Testar acesso Spotify</button>
     <button type="button" data-top-global="process">Processar uma recomendação pendente</button>
     <button type="button" data-top-global="pause">Pausar processamento</button>

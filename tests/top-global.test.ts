@@ -38,6 +38,8 @@ describe('Top 50 Global',()=>{
     expect(()=>validateRanking({...feed(),tracks:[]})).toThrow('EXPECTED_50_TRACKS');
     const input=feed();input.tracks[1].spotify_id=id(1);
     expect(()=>validateRanking(input)).toThrow('INVALID_TRACK');
+    const apple:any=feed();apple.tracks[0].cover='https://is1-ssl.mzstatic.com/image/thumb/example/600x600bb.jpg';
+    expect(validateRanking(apple).tracks[0].cover).toContain('mzstatic.com');
   });
 
   it('publishes an initial snapshot, persists associations and tracks reentry without calling AI',async()=>{
