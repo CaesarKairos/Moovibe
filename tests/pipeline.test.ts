@@ -7,7 +7,7 @@ vi.mock('../workers/pipeline/src/generation-factory', async (importOriginal) => 
   const { GroqClient } = await import('../workers/pipeline/src/groq-client');
   return { ...factory, createMovieGenerationProvider: () => new GroqClient('test', 'openai/gpt-oss-120b', async () => new Response(JSON.stringify({
     choices: [{ message: { content: JSON.stringify({ moods: ['calm'], themes: ['memory'], atmosphere: ['warm'], pace: 'medium', visual_style: ['natural'], emotional_valence: .5, energy: .5, intimacy: .5, surrealism: .1, darkness: .1, humor: .2, romanticism: .2, narrative_density: .5, melancholy_level: .2, tension_level: .2, confidence: .9 }) } }]
-  }))) };
+  })), 2048, {estimateTokens:(bodyBytes:number,outputTokens:number)=>Math.ceil(bodyBytes*.5)+outputTokens+512}) };
 });
 vi.mock('../functions/_lib/gemini.js',()=>({
   RetryableError:class RetryableError extends Error {retryAfter:number;constructor(message:string,retryAfter=0){super(message);this.retryAfter=retryAfter;}},

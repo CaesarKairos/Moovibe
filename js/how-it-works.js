@@ -10,7 +10,7 @@ const technologies = [
 ];
 const catalogTechnologies = ['TMDb', 'Groq', 'Gemini Embeddings', 'Cloudflare D1', 'Cloudflare Vectorize', 'Cloudflare Workers', 'Cloudflare Queues'];
 // The regression test compares these public labels with the ranking implementation.
-export const HOW_WEIGHTS = [50, 35, 10, 5];
+export const HOW_WEIGHTS = [32, 25, 30, 8, 5];
 export const howDescription = language => (HOW_COPY[language] || HOW_COPY.en)[0];
 
 function create(tag, className, text) {

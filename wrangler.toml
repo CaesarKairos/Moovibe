@@ -7,7 +7,8 @@ compatibility_date = "2026-07-18"
 [env.production.vars]
 EMBEDDING_MODEL = "gemini-embedding-2"
 EMBEDDING_DIMENSIONS = "768"
-RECOMMENDER_VERSION = "catalog-v5-rich-curation"
+RECOMMENDER_VERSION = "catalog-v6-metadata-inclusive"
+METADATA_CURATOR_SLOTS = "4"
 GEMINI_PROJECT_LABEL = "Moovibe Recommendations"
 TOP_GLOBAL_DAILY_ATTEMPTS = "1"
 # Defina PIPELINE_WORKER_URL no ambiente Pages. PIPELINE_ADMIN_TOKEN deve ser

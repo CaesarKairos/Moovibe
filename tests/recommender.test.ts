@@ -1,6 +1,6 @@
 import { describe,it,expect } from 'vitest';
 import fs from 'node:fs';
-import { buildMovieDocument,diversify,recommendationCacheKey,rerank,validateCuration,CANDIDATE_LIMIT,NUMERIC_TOP_K,SCORE_WEIGHTS,SEMANTIC_TOP_K,VIBE_DIMENSIONS,dimensionSimilarity,numericVibeSimilarity,scoreCandidate,mergeCandidateChannels,numericCandidateSql } from '../functions/_lib/recommender.js';
+import { buildMovieDocument,composeCurationSlate,diversify,recommendationCacheKey,rerank,validateCuration,CANDIDATE_LIMIT,NUMERIC_TOP_K,SCORE_WEIGHTS,SEMANTIC_TOP_K,VIBE_DIMENSIONS,dimensionSimilarity,numericVibeSimilarity,scoreCandidate,mergeCandidateChannels,numericCandidateSql } from '../functions/_lib/recommender.js';
 import { discoveryQueries } from '../workers/pipeline/src/queries';
 
 const movie=(id:number,extra:any={})=>({tmdb_id:id,title:`Movie ${id}`,overview:'Story',release_year:2000+id,genres:['Drama'],countries:['Brazil'],languages:['Portuguese'],keywords:['memory'],director:`Director ${id}`,vector_score:.9-id*.01,enrichment:{moods:['melancholic'],themes:['memory'],atmosphere:['dreamlike'],pace:'slow',emotional_valence:.3,energy:.4,intimacy:.8,surrealism:.4,darkness:.5,humor:.1,romanticism:.4,narrative_density:.6,melancholy_level:.8,tension_level:.3,confidence:.9},...extra});
@@ -32,13 +32,18 @@ describe('numeric vibe similarity',()=>{
     const songLike={emotional_valence:.3,energy:.4,intimacy:.8,surrealism:.4,darkness:.5,humor:.1,romanticism:.4,narrative_density:.6,melancholy_level:.8,tension_level:.3};
     expect(numericVibeSimilarity(songLike,profile)).toBe(1);
   });
+  it('represents unknown dimensions explicitly instead of converting them to zero',()=>{
+    expect(dimensionSimilarity(null,.5)).toBeNull();
+    expect(dimensionSimilarity(undefined,.5)).toBeNull();
+    expect(numericVibeSimilarity({},profile)).toBeNull();
+  });
 });
 
 describe('composite score',()=>{
   it('applies the documented weights when every channel is present',()=>{
     const candidate=movie(1,{vector_score:.6});
     const quality=.5*.9+.5*.75; // confidence .9, dataQuality 3/4 (no poster_path in fixture)
-    const expected=SCORE_WEIGHTS.numericVibe*1+SCORE_WEIGHTS.semantic*.6+SCORE_WEIGHTS.concepts*1+SCORE_WEIGHTS.quality*quality;
+    const expected=SCORE_WEIGHTS.numericVibe*1+SCORE_WEIGHTS.semantic*.6+SCORE_WEIGHTS.metadata*0+SCORE_WEIGHTS.concepts*1+SCORE_WEIGHTS.quality*quality;
     expect(scoreCandidate(candidate,profile)).toBeCloseTo(expected,6);
     expect(candidate.component_scores.numeric).toBe(1);
     expect(candidate.component_scores.semantic).toBeCloseTo(.6,6);
@@ -47,14 +52,14 @@ describe('composite score',()=>{
   it('uses a neutral semantic value without rewarding a missing embedding',()=>{
     const candidate=movie(1,{vector_score:undefined});
     const quality=.5*.9+.5*.75;
-    const expected=SCORE_WEIGHTS.numericVibe*1+SCORE_WEIGHTS.semantic*.5+SCORE_WEIGHTS.concepts*1+SCORE_WEIGHTS.quality*quality;
+    const expected=SCORE_WEIGHTS.numericVibe*1+SCORE_WEIGHTS.semantic*.45+SCORE_WEIGHTS.metadata*0+SCORE_WEIGHTS.concepts*1+SCORE_WEIGHTS.quality*quality;
     expect(scoreCandidate(candidate,profile)).toBeCloseTo(expected,6);
     expect(candidate.component_scores.semantic).toBeNull();
   });
   it('cannot improve an otherwise identical candidate by removing its embedding',()=>{
     const withSemantic=movie(1,{vector_score:.5});
     const withoutSemantic=movie(2,{vector_score:undefined});
-    expect(scoreCandidate(withoutSemantic,profile)).toBeCloseTo(scoreCandidate(withSemantic,profile),6);
+    expect(scoreCandidate(withoutSemantic,profile)).toBeLessThan(scoreCandidate(withSemantic,profile));
     expect(withoutSemantic.component_scores.semantic).toBeNull();
     expect(withSemantic.component_scores.semantic).toBeCloseTo(.5,6);
   });
@@ -65,6 +70,13 @@ describe('composite score',()=>{
     const enrichedScore=scoreCandidate(enriched,profile);
     expect(bareScore).toBeLessThan(enrichedScore);
     expect(bareScore).toBeLessThan(.75);
+  });
+  it('lets strong metadata outrank weak known enrichment without rewarding insufficient metadata',()=>{
+    const strong={tmdb_id:10,title:'Memory House',overview:'A family confronts memory and grief in a dreamlike home.',release_year:2020,director:'D',text_score:1,channels:['metadata'],enrichment:{}};
+    const weak=movie(11,{vector_score:undefined,text_score:undefined,enrichment:{...movie(11).enrichment,emotional_valence:1,energy:1,intimacy:0,surrealism:1,darkness:0,humor:1,romanticism:0,narrative_density:0,melancholy_level:0,tension_level:1,moods:[],themes:[],atmosphere:[],confidence:.4}});
+    const insufficient={tmdb_id:12,title:'Unknown',overview:null,release_year:null,director:null,channels:['metadata'],enrichment:{}};
+    expect(scoreCandidate(strong,profile)).toBeGreaterThan(scoreCandidate(weak,profile));
+    expect(scoreCandidate(insufficient,profile)).toBeLessThan(scoreCandidate(strong,profile));
   });
 });
 
@@ -86,7 +98,8 @@ describe('hybrid candidate union',()=>{
   it('builds a deterministic numeric channel query that never requires embeddings or random ordering',()=>{
     const {sql,binds}=numericCandidateSql(profile);
     expect(sql).toContain('movie_enrichments');
-    expect(sql).toContain('ABS(COALESCE(e.darkness,0)-?)');
+    expect(sql).toContain('ABS(e.darkness-?)');
+    expect(sql).toContain('e.darkness IS NOT NULL');
     expect(sql).toContain('collection_status');
     expect(sql).not.toMatch(/random\s*\(/i);
     expect(sql).toContain('ORDER BY numeric_score DESC');
@@ -105,6 +118,12 @@ describe('final shortlist',()=>{
     const slate=diversify(rerank(many,profile),CANDIDATE_LIMIT);
     expect(slate).toHaveLength(100);
     expect(slate.every(x=>typeof x.deterministic_score==='number')).toBe(true);
+  });
+  it('reserves up to four configurable curator slots for metadata-only candidates',()=>{
+    const ranked=[...Array.from({length:20},(_,i)=>({...movie(i+1),channels:['semantic','numeric']})),...Array.from({length:6},(_,i)=>({...movie(100+i),channels:['metadata']}))];
+    const slate=composeCurationSlate(ranked,12,4);
+    expect(slate).toHaveLength(12);
+    expect(slate.filter(x=>x.channels.length===1&&x.channels[0]==='metadata')).toHaveLength(4);
   });
   it('ranks deterministically without random(): same input, same order',()=>{
     const input=[movie(3),movie(1),movie(4),movie(2)];

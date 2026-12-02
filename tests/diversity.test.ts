@@ -20,7 +20,7 @@ describe('historical diversity policy',()=>{
   it('softly penalizes but never excludes globally recent films',()=>{const movies=[{tmdb_id:1,deterministic_score:.94},{tmdb_id:2,deterministic_score:.93},{tmdb_id:3,deterministic_score:.8}];const result=apply(movies,{global:[1]});expect(result.ranked.map((x:any)=>x.tmdb_id)).toEqual([2,1,3]);expect(result.ranked.find((x:any)=>x.tmdb_id===1)?.history_penalty).toBe(GLOBAL_REPEAT_PENALTY);expect(result.ranked).toHaveLength(3);});
   it('allows sufficiently stronger relevance to overcome the global penalty',()=>{const movies=[{tmdb_id:1,deterministic_score:.97},{tmdb_id:2,deterministic_score:.93},{tmdb_id:3,deterministic_score:.8}];expect(apply(movies,{global:[1]}).ranked[0].tmdb_id).toBe(1);});
   it('relaxes oldest specific exclusions first and avoids the latest primary',()=>{const result=apply(ranked(3),{specific:[1,2,3]});expect(result.relaxed).toBe(true);expect(result.ranked.map((x:any)=>x.tmdb_id)).toEqual([2,3,1]);expect(result.forbidden_primary_ids.has(1)).toBe(true);});
-  it('does not mutate base scores or matching weights',()=>{const movies=ranked(3),before=movies.map(x=>x.deterministic_score);apply(movies,{global:[1,2]});expect(movies.map(x=>x.deterministic_score)).toEqual(before);expect(SCORE_WEIGHTS).toEqual({numericVibe:.5,semantic:.35,concepts:.1,quality:.05});});
+  it('does not mutate base scores or matching weights',()=>{const movies=ranked(3),before=movies.map(x=>x.deterministic_score);apply(movies,{global:[1,2]});expect(movies.map(x=>x.deterministic_score)).toEqual(before);expect(SCORE_WEIGHTS).toEqual({numericVibe:.32,semantic:.25,metadata:.3,concepts:.08,quality:.05});});
 });
 
 describe('history persistence queries',()=>{

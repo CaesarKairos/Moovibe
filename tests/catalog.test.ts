@@ -161,6 +161,33 @@ describe('hybrid recommendation flow',()=>{
     expect(MOVIE_VECTORS.query).not.toHaveBeenCalled();
     expect(env.EMBEDDING_MODEL).toBe('gemini-embedding-2');
   });
+  it('keeps metadata retrieval active when more than three vector candidates exist and Vectorize later fails',async()=>{
+    const {env,MOVIE_VECTORS}=makeEnv(db);
+    db.prepare(`INSERT INTO movies(tmdb_id,title,overview,release_year,original_language,collection_status,genres_json,keywords_json) VALUES(900,'Memory House',? ,2024,'en','complete','["Drama"]','["memory","dreamlike"]')`).run('A dreamlike family story about memory, grief and intimacy. '.repeat(4));
+    MOVIE_VECTORS.query.mockResolvedValueOnce({matches:[1,2,3,4,5].map(id=>({id:String(id),score:.9}))});
+    const first=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});
+    expect(first.diagnostics.semantic_count).toBe(5);
+    expect(first.diagnostics.metadata_count).toBeGreaterThan(0);
+    expect(first.candidate_ids).toContain(900);
+    MOVIE_VECTORS.query.mockRejectedValueOnce(new Error('Vectorize unavailable'));
+    const second=await recommendFromCatalog({env,songs:[{title:'B',artist:'Y'}],lyrics:'l',context:'',lang:'en'});
+    expect(second.primary).toBeDefined();
+    expect(second.diagnostics).toMatchObject({vectorize_fallback:true,metadata_count:expect.any(Number)});
+    expect(second.diagnostics.retrieval_failures).toContain('vectorize');
+  });
+  it('allows a metadata-only movie to be either primary or alternative',async()=>{
+    const {env}=makeEnv(db);
+    db.prepare(`INSERT INTO movies(tmdb_id,title,overview,release_year,original_language,collection_status,genres_json,keywords_json) VALUES(901,'Dream of Memory',?,2024,'en','complete','["Drama"]','["memory","dreamlike","melancholic"]')`).run('A dreamlike meditation on memory, grief, intimacy and returning home. '.repeat(4));
+    const justification='Dream of Memory places private grief inside a family return where remembering becomes an active choice. The song approaches the same tension from within, holding intimacy and distance together while the film gives those feelings consequences through a home shaped by absence. Its dreamlike structure turns recollection into uncertain ground, which deepens the music’s pull between longing and acceptance. The connection rests on this shared movement through memory and on the different ways each work allows loss to remain present without reducing it to a simple resolution.';
+    generateJson.mockImplementation(async({schema}:any)=>schema?.properties?.primary_tmdb_id?{model:'m',data:{primary_tmdb_id:901,alternative_tmdb_ids:[1,2],justification,vibe_title:'MEMORY RETURN',tags:['MEMORY','GRIEF','INTIMACY','RETURN'],alternative_calls:['Another memory','Another return']}}:validProfile());
+    const primary=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});
+    expect(primary.primary.tmdb_id).toBe(901);
+    expect(primary.diagnostics.finalist_processing.primary).toBe('collected');
+    generateJson.mockImplementation(async({schema}:any)=>schema?.properties?.primary_tmdb_id?{model:'m',data:{primary_tmdb_id:1,alternative_tmdb_ids:[901,2],justification:justification.replaceAll('Dream of Memory','Film 1'),vibe_title:'MEMORY RETURN',tags:['MEMORY','GRIEF','INTIMACY','RETURN'],alternative_calls:['Another memory','Another return']}}:validProfile());
+    const alternative=await recommendFromCatalog({env,songs:[{title:'B',artist:'Y'}],lyrics:'l',context:'',lang:'en'});
+    expect(alternative.alternatives.map((movie:any)=>movie.tmdb_id)).toContain(901);
+    expect(alternative.diagnostics.finalist_processing.alternatives).toContain('collected');
+  });
   it('sends a compact payload with facts but no internal scoring or pace fields',async()=>{
     const {env}=makeEnv(db);
     const result=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});

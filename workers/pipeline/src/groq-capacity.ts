@@ -21,7 +21,7 @@ export async function reserveCapacity(db: D1Database, env: Record<string, unknow
   const c = capacityConfig(env), day = capacityDay(now);
   const boundedLimit = (name: string, fallback: number, ceiling: number) => Math.floor(bounded(env[name], fallback, ceiling));
   const totalAttemptLimit = Math.min(800, boundedLimit('MOVIE_GENERATION_PILOT_LIMIT', 800, 800));
-  const interactiveAttemptReserve = boundedLimit('GROQ_INTERACTIVE_ATTEMPT_RESERVE', 100, totalAttemptLimit);
+  const interactiveAttemptReserve = boundedLimit('GROQ_INTERACTIVE_ATTEMPT_RESERVE', 0, totalAttemptLimit);
   const interactiveRequestReserve = boundedLimit('GROQ_INTERACTIVE_RPD_RESERVE', 100, c.rpd);
   const interactiveTokenReserve = boundedLimit('GROQ_INTERACTIVE_TPD_RESERVE', 40000, c.tpd);
   const interactiveRpmReserve = boundedLimit('GROQ_INTERACTIVE_RPM_RESERVE', 5, c.rpm);
@@ -123,7 +123,7 @@ export async function plannedCapacity(db: D1Database, env: Record<string,unknown
     if (legacy) { const prior=JSON.parse(legacy.value); if (prior.day===capacityDay(now) && prior.count>0) return 0; }
   }
   const totalAttemptLimit = Math.min(800,Math.floor(bounded(env.MOVIE_GENERATION_PILOT_LIMIT,800,800)));
-  const attemptReserve = Math.floor(bounded(env.GROQ_INTERACTIVE_ATTEMPT_RESERVE,100,totalAttemptLimit));
+  const attemptReserve = Math.floor(bounded(env.GROQ_INTERACTIVE_ATTEMPT_RESERVE,0,totalAttemptLimit));
   const requestReserve = Math.floor(bounded(env.GROQ_INTERACTIVE_RPD_RESERVE,100,c.rpd));
   const tokenReserve = Math.floor(bounded(env.GROQ_INTERACTIVE_TPD_RESERVE,40000,c.tpd));
   const remainingRequests = Math.max(0,Math.min(c.rpd-requestReserve,row?.server_rpd ?? c.rpd,row?.server_daily_ceiling??c.rpd,totalAttemptLimit-attemptReserve)-(row?.attempts || 0));
@@ -133,5 +133,5 @@ export async function plannedCapacity(db: D1Database, env: Record<string,unknown
   const deviation=row?.measured ? Math.sqrt(Math.max(0,row.sum_squares/row.measured-average*average)) : 0;
   // Planning only: actual admission still reserves the byte-bound input plus
   // maximum completion, so averages never authorize an unsafe HTTP.
-  return Math.min(remainingRequests,Math.floor(remainingTokens/Math.max(2304,Math.ceil(average+2*deviation))),Math.floor(c.tpm*.5/2304));
+  return Math.min(remainingRequests,Math.floor(remainingTokens/Math.max(2304,Math.ceil(average+2*deviation))));
 }

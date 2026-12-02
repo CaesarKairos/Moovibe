@@ -1,5 +1,5 @@
 import { GeminiClient } from './gemini.js';
-import { CANDIDATE_LIMIT, NUMERIC_TOP_K, SEMANTIC_TOP_K, diversify, mergeCandidateChannels, numericCandidateSql, rerank, validateCuration } from './recommender.js';
+import { CANDIDATE_LIMIT, METADATA_TOP_K, NUMERIC_TOP_K, SEMANTIC_TOP_K, composeCurationSlate, diversify, mergeCandidateChannels, numericCandidateSql, rerank, validateCuration } from './recommender.js';
 import { getLanguageConfig } from './languages.js';
 import { isTransientPersistenceError, loadProfile, saveProfile, SONG_PROFILE_SCHEMA_VERSION, SONG_EMBEDDING_DOCUMENT_VERSION, sha256 } from './song-library.js';
 import { writeAudit } from './audit.js';
@@ -42,12 +42,21 @@ export async function loadMovies(db,ids) {
   return rows.map(m=>({...m,genres:parse(m.genres),countries:parse(m.countries),languages:parse(m.languages),keywords:parse(m.keywords),enrichment:{moods:parse(m.moods_json),themes:parse(m.themes_json),atmosphere:parse(m.atmosphere_json),visual_style:parse(m.visual_style_json),pace:m.pace,emotional_valence:m.emotional_valence,energy:m.energy,intimacy:m.intimacy,surrealism:m.surrealism,darkness:m.darkness,humor:m.humor,romanticism:m.romanticism,narrative_density:m.narrative_density,melancholy_level:m.melancholy_level,tension_level:m.tension_level,confidence:m.confidence}}));
 }
 
-// Deterministic keyword fallback (never random): merged into the candidate set
-// only when the hybrid union yields fewer than 3 candidates.
-async function fallbackCandidates(db,profile,limit=100) {
-  const terms=[...(profile.themes||[]),...(profile.moods||[]),...(profile.atmosphere||[])].slice(0,12).map(x=>String(x).toLowerCase());
-  const result=await db.prepare(`SELECT DISTINCT m.tmdb_id FROM movies m LEFT JOIN movie_keywords mk ON mk.movie_id=m.id LEFT JOIN keywords k ON k.id=mk.keyword_id LEFT JOIN movie_enrichments e ON e.movie_id=m.id WHERE m.collection_status='complete' AND (e.movie_id IS NOT NULL OR m.overview IS NOT NULL) ORDER BY CASE WHEN lower(COALESCE(k.name,'')) IN (${terms.map(()=>'?').join(',')||"''"}) THEN 0 ELSE 1 END, COALESCE(m.vote_count,0) DESC, m.tmdb_id ASC LIMIT ?`).bind(...terms,limit).all();
-  return result.results.map(x=>({tmdb_id:Number(x.tmdb_id),channels:['keyword']}));
+const metadataTerms=profile=>[...(profile.themes||[]),...(profile.moods||[]),...(profile.atmosphere||[])]
+  .map(value=>String(value||'').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}\s-]+/gu,' ').replace(/\s+/g,' ').trim())
+  .filter(value=>value.length>=2).filter((value,index,values)=>values.indexOf(value)===index).slice(0,12);
+
+export async function metadataCandidates(db,profile,limit=METADATA_TOP_K) {
+  const terms=metadataTerms(profile);
+  if(!terms.length)return[];
+  const match=terms.map(term=>`"${term.replace(/"/g,'""')}"`).join(' OR ');
+  const result=await db.prepare(`SELECT m.tmdb_id,bm25(movie_metadata_fts,0,5,4,1,2,3) text_rank
+    FROM movie_metadata_fts JOIN movies m ON m.tmdb_id=CAST(movie_metadata_fts.tmdb_id AS INTEGER)
+    WHERE movie_metadata_fts MATCH ?
+      AND (m.collection_status='complete' OR (m.collection_status='discovered' AND length(trim(COALESCE(m.overview,'')))>=80))
+    ORDER BY text_rank ASC,m.tmdb_id ASC LIMIT ?`).bind(match,limit).all();
+  const size=Math.max(1,result.results.length);
+  return result.results.map((row,index)=>({tmdb_id:Number(row.tmdb_id),text_score:1-index/(size*2),text_rank:Number(row.text_rank)}));
 }
 
 // CANAL B — numeric vibe channel: deterministic D1 scan over movie_enrichments.
@@ -238,17 +247,17 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
   }
 
   // CANAL A — semantic: music-profile embedding against Vectorize (top 100).
-  let semanticMatches=[];
-  if(vector&&env.MOVIE_VECTORS) { const result=await env.MOVIE_VECTORS.query(vector,{topK:SEMANTIC_TOP_K,returnValues:false,returnMetadata:'indexed'}); semanticMatches=result.matches||[]; }
+  let semanticMatches=[],vectorizeFallback=false;
+  if(vector&&env.MOVIE_VECTORS) {
+    try { const result=await env.MOVIE_VECTORS.query(vector,{topK:SEMANTIC_TOP_K,returnValues:false,returnMetadata:'indexed'}); semanticMatches=result.matches||[]; }
+    catch(error){vectorizeFallback=true;console.warn(JSON.stringify({event:'candidate_retrieval_degraded',request_id:requestId,channel:'semantic',error_code:'VECTOR_QUERY_FAILED',error_class:error?.constructor?.name||'Error'}));}
+  }
   // CANAL B — numeric vibe: deterministic D1 similarity (top 100), no embedding required.
   const numericRows=await numericCandidates(env.MOOVIBE_LIBRARY,analysis.data);
-  // Union + dedupe by tmdb_id: movies in both channels keep both signals.
-  let merged=mergeCandidateChannels(semanticMatches,numericRows);
-  let keywordFallback=0;
-  if(merged.length<3) {
-    const extra=await fallbackCandidates(env.MOOVIBE_LIBRARY,analysis.data);
-    for(const f of extra) if(!merged.some(m=>m.tmdb_id===f.tmdb_id)) { merged.push(f); keywordFallback++; }
-  }
+  // CANAL C — permanent FTS metadata retrieval, independent of processing state.
+  const metadataRows=await metadataCandidates(env.MOOVIBE_LIBRARY,analysis.data);
+  // Union + dedupe by tmdb_id: movies in several channels keep every signal.
+  const merged=mergeCandidateChannels(semanticMatches,numericRows,metadataRows);
   const channels=new Map(merged.map(m=>[m.tmdb_id,m]));
   const movies=await loadMovies(env.MOOVIBE_LIBRARY,merged.map(m=>m.tmdb_id).filter(Boolean));
   for(const movie of movies) {
@@ -262,13 +271,18 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
   const historical=applyRecommendationHistory(ranked,history);
   const slate=diversify(historical.ranked,CANDIDATE_LIMIT);
   if(slate.length<3) throw new Error('CATALOG_TOO_SMALL');
-  const candidates=slate.map(compactCandidate);
+  const textualSlots=Number(env.METADATA_CURATOR_SLOTS??4);
+  const curationSlate=composeCurationSlate(slate,12,textualSlots);
+  const candidates=curationSlate.map(compactCandidate);
+  const textualOnly=merged.filter(candidate=>candidate.channels?.length===1&&candidate.channels[0]==='metadata').length;
   const diagnostics={
     semantic_count:semanticMatches.length,
     numeric_count:numericRows.length,
+    metadata_count:metadataRows.length,
+    textual_only_count:textualOnly,
     union_count:merged.length,
     final_count:slate.length,
-    keyword_fallback_count:keywordFallback,
+    keyword_fallback_count:0,
     history_available:history.available,
     history_specific_count:history.specific.length,
     history_excluded_count:historical.excluded_count,
@@ -277,12 +291,16 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
     profile_cache_hits:profileCacheHits,
     embedding_cache_hits:embeddingCacheHits,
     embedding_fallback:embeddingFallback,
+    vectorize_fallback:vectorizeFallback,
+    retrieval_failures:[...(embeddingFallback?['embedding']:[]),...(vectorizeFallback?['vectorize']:[])],
     semantic_retrieval_used:semanticMatches.length>0,
+    curator_textual_slots:curationSlate.filter(candidate=>candidate.channels?.length===1&&candidate.channels[0]==='metadata').length,
     generation_attempts:generator.getAttempts(),
+    finalist_processing:/** @type {{primary:string|null, alternatives:string[]}} */ ({primary:null,alternatives:[]}),
     new_curation:true,
-    top:ranked.slice(0,5).map(c=>({tmdb_id:c.tmdb_id,final_score:num(c.deterministic_score),components:{numeric:num(c.component_scores?.numeric),semantic:num(c.component_scores?.semantic),concepts:num(c.component_scores?.concepts),quality:num(c.component_scores?.quality),final:num(c.component_scores?.final)},channels:c.channels}))
+    top:ranked.slice(0,5).map(c=>({tmdb_id:c.tmdb_id,final_score:num(c.deterministic_score),components:{numeric:num(c.component_scores?.numeric),semantic:num(c.component_scores?.semantic),metadata:num(c.component_scores?.metadata),concepts:num(c.component_scores?.concepts),quality:num(c.component_scores?.quality),availability:num(c.component_scores?.availability),final:num(c.component_scores?.final)},channels:c.channels}))
   };
-  console.log(JSON.stringify({event:'catalog_candidates',lang,semantic_count:diagnostics.semantic_count,numeric_count:diagnostics.numeric_count,union_count:diagnostics.union_count,final_count:diagnostics.final_count,keyword_fallback_count:keywordFallback,history_specific_count:diagnostics.history_specific_count,history_excluded_count:diagnostics.history_excluded_count,history_global_penalized_count:diagnostics.history_global_penalized_count,history_relaxed:diagnostics.history_relaxed,history_available:diagnostics.history_available,profile_cache_hits:profileCacheHits,embedding_cache_hits:embeddingCacheHits,new_curation:true,ranking:'deterministic',top:diagnostics.top}));
+  console.log(JSON.stringify({event:'catalog_candidates',lang,semantic_count:diagnostics.semantic_count,numeric_count:diagnostics.numeric_count,metadata_count:diagnostics.metadata_count,textual_only_count:diagnostics.textual_only_count,union_count:diagnostics.union_count,final_count:diagnostics.final_count,curator_textual_slots:diagnostics.curator_textual_slots,retrieval_failures:diagnostics.retrieval_failures,history_specific_count:diagnostics.history_specific_count,history_excluded_count:diagnostics.history_excluded_count,history_global_penalized_count:diagnostics.history_global_penalized_count,history_relaxed:diagnostics.history_relaxed,history_available:diagnostics.history_available,profile_cache_hits:profileCacheHits,embedding_cache_hits:embeddingCacheHits,new_curation:true,ranking:'deterministic',top:diagnostics.top}));
   let curation;
   try {
     const language=getLanguageConfig(lang);
@@ -291,7 +309,7 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       ?`${s.title}: instrumental acoustic estimates ${JSON.stringify(s.acoustic_features||{})}`
       :`${s.title}: lyrical evidence ${String(s.lyrics||'').slice(0,900)}`).join('\n\n');
     const presentationProfile={moods:analysis.data.moods,themes:analysis.data.themes,atmosphere:analysis.data.atmosphere};
-    const curationCandidates=candidates.slice(0,12).map(candidate=>({
+    const curationCandidates=candidates.map(candidate=>({
       tmdb_id:candidate.tmdb_id,
       title:candidate.title,
       year:candidate.year,
@@ -340,7 +358,7 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       if(env.MOOVIBE_DB)try{await env.MOOVIBE_DB.put(curationKey,JSON.stringify({data:result.data,provider:result.provider,model:result.model}),{expirationTtl:60*60*6});}catch(error){console.warn(JSON.stringify({event:'curation_cache_write_failed',request_id:requestId,stage:'final_curation',error_class:error?.constructor?.name||'Error'}));}
     }
     await writeAudit(env,{request_id:requestId,timestamp:new Date().toISOString(),stage:'final_curation',provider:result.provider,model:result.model,attempts:result.attempts,cache_hit:curationCacheHit,input:curatorPrompt,system_prompt:curatorSystem,output:result.data,success:true});
-    curation=keepJustificationPrimaryOnly(validateCuration(result.data,curationCandidates,historical.forbidden_primary_ids),slate,lang,analysis.data);
+    curation=keepJustificationPrimaryOnly(validateCuration(result.data,curationCandidates,historical.forbidden_primary_ids),curationSlate,lang,analysis.data);
     diagnostics.curation_cache_hit=curationCacheHit;
     if(isWeakJustification(curation.justification))console.warn(JSON.stringify({event:'weak_justification',request_id:requestId,length:String(curation.justification||'').length}));
   } catch(error) {
@@ -350,10 +368,13 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
     const fallbackLocale=lang==='pt'?'pt-BR':lang;
     const fallback=FALLBACK_ALTERNATIVE_CALLS[fallbackLocale]||FALLBACK_ALTERNATIVE_CALLS.en;
     const fallbackPresentation=FALLBACK_PRESENTATION[fallbackLocale]||FALLBACK_PRESENTATION.en;
-    curation={primary_tmdb_id:Number(slate[0].tmdb_id),alternative_tmdb_ids:slate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,slate[0],lang),vibe_title:fallbackPresentation.vibe_title,tags:fallbackPresentation.tags,alternative_calls:fallback};
+    curation={primary_tmdb_id:Number(curationSlate[0].tmdb_id),alternative_tmdb_ids:curationSlate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,curationSlate[0],lang),vibe_title:fallbackPresentation.vibe_title,tags:fallbackPresentation.tags,alternative_calls:fallback};
   }
   const byId=new Map(slate.map(m=>[Number(m.tmdb_id),m]));
   const selected=[byId.get(curation.primary_tmdb_id),...curation.alternative_tmdb_ids.map(id=>byId.get(id))].filter(Boolean);
+  const processingLevel=movie=>movie?.embedding_status==='complete'?'embedded':movie?.enrichment_status==='complete'?'enriched':movie?.collection_status==='complete'?'collected':'discovered';
+  diagnostics.finalist_processing={primary:processingLevel(selected[0]),alternatives:selected.slice(1).map(processingLevel)};
+  console.log(JSON.stringify({event:'catalog_selection_processing',request_id:requestId,primary:diagnostics.finalist_processing.primary,alternatives:diagnostics.finalist_processing.alternatives,channels:selected.map(movie=>movie.channels||[]),countries:selected.map(movie=>movie.countries||[])}));
   const hydrated=await Promise.all(selected.map((movie,index)=>hydrateMoviePresentation(env,movie,lang,{includeStills:index===0})));
   diagnostics.generation_attempts=generator.getAttempts();
   return {request_id:requestId,profile:analysis.data,curation,primary:hydrated[0],alternatives:hydrated.slice(1),candidate_ids:slate.map(x=>Number(x.tmdb_id)),candidate_count:slate.length,diagnostics};
