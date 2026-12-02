@@ -229,7 +229,7 @@ describe('hybrid recommendation flow',()=>{
     const first=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});
     const chosen=[first.candidate_ids[3],first.candidate_ids[1],first.candidate_ids[2]];
     generateJson.mockImplementation(async({schema}:any)=>{
-      if(schema?.properties?.primary_tmdb_id) return {model:'m',data:{primary_tmdb_id:chosen[0],alternative_tmdb_ids:[chosen[1],chosen[2]],justification:'This film gives the songs a specific emotional counterpart through its restrained rhythm and an intimate narrative arc. Its themes of memory and change echo the supplied musical profile, while the measured visual style keeps the recommendation grounded in details present in the catalog rather than invented scenes. The film’s tension develops gradually, creating a useful contrast with the songs’ more immediate emotional pulse. That contrast makes the match distinctive and explains why this title belongs beside the selected tracks. ',vibe_title:'V',tags:['a','b','c','d'],alternative_calls:['x','y']}};
+      if(schema?.properties?.primary_tmdb_id) return {model:'m',data:{primary_tmdb_id:chosen[0],alternative_tmdb_ids:[chosen[1],chosen[2]],justification:`Film ${chosen[0]} follows the concrete conflict described in its catalog synopsis: Story ${chosen[0]}. That situation makes memory and change consequences of what the character faces, rather than decorative themes. The song profile points to an intimate, melancholic perspective in which looking back competes with the need to move forward. The match lies in that same contradiction: the film externalizes it through a character's circumstances and decisions, while the music voices it from inside the feeling. The restrained pace also leaves those consequences visible instead of resolving them immediately. This is why Film ${chosen[0]} is the primary choice: both works examine the cost of remaining attached to the past, but they do so through distinct, identifiable dramatic and lyrical perspectives.`,vibe_title:'V',tags:['a','b','c','d'],alternative_calls:['x','y']}};
       return validProfile();
     });
     const second=await recommendFromCatalog({env,songs:[{title:'A',artist:'X'}],lyrics:'l',context:'',lang:'en'});
@@ -294,13 +294,15 @@ describe('rich final curation contract',()=>{
     expect(curationSchema.properties.justification).toMatchObject({minLength:320,maxLength:950});
     expect(isWeakJustification('A short generic sentence.')).toBe(true);
     expect(isWeakJustification('A atmosfera, o ritmo e a trajetória emocional deste filme refletem de forma coesa o perfil emocional e estético das músicas analisadas.')).toBe(true);
+    expect(isWeakJustification('A escolha funciona porque leva para uma história concreta uma tensão emocional próxima às faixas. Isso cria um diálogo real entre as duas experiências. O filme amplia o que as faixas sugerem, e as faixas ajudam a perceber a dimensão emocional da história.'.repeat(2))).toBe(true);
     expect(isWeakJustification('A specific narrative bridge establishes the central conflict and its emotional pressure in concrete terms. A second distinct bridge considers pacing, intimacy, visual scale, and productive contrast without repeating generic adjectives. '.repeat(2))).toBe(false);
   });
   it('builds a localized fallback without quoting synopsis text or leaking internal pace',()=>{
     const movie={title:'Noites de Retorno',overview:'A pianist returns to her hometown to care for her mother and confronts the choices she left behind.',genres:['Drama'],enrichment:{themes:['memory'],moods:['melancholic'],atmosphere:['intimate'],pace:'medium'}};
-    const justification=buildFallbackJustification({themes:['patience'],moods:['reflective'],atmosphere:['dreamlike'],pace:'moderate'},movie,'pt-BR');
+    const justification=buildFallbackJustification({themes:['patience'],moods:['reflective'],atmosphere:['dreamlike'],pace:'moderate'},movie,'pt-BR',[{title:'Casa Vazia'}]);
     expect(justification).toContain('Noites de Retorno');
-    expect(justification).not.toContain('pianist returns');
+    expect(justification).toContain('pianist returns');
+    expect(justification).toContain('Casa Vazia');
     expect(justification).not.toContain('medium');
     expect(justification).not.toContain('moderate');
     expect(justification.length).toBeGreaterThan(320);
@@ -321,6 +323,6 @@ describe('rich final curation contract',()=>{
   });
   it('demands two bridges, primary-only discussion, paraphrased lyrics and supplied facts',()=>{
     const system=buildCuratorSystem('Portuguese (Brazil)');
-    expect(system).toMatch(/at least two distinct/i);expect(system).toMatch(/ONLY the primary film/);expect(system).toMatch(/Do not quote lyrics verbatim/);expect(system).toMatch(/Use only facts supplied/);expect(system).toContain('Portuguese (Brazil)');expect(system).toMatch(/never quote it, copy phrases from it/i);expect(system).toMatch(/never describe a film with a pace category/i);
+    expect(system).toMatch(/at least two distinct/i);expect(system).toMatch(/name the primary film/i);expect(system).toMatch(/name at least one supplied song/i);expect(system).toMatch(/specific character, relationship, decision, event, or conflict/i);expect(system).toMatch(/specific lyrical concern/i);expect(system).toMatch(/ONLY the primary film/);expect(system).toMatch(/Do not quote lyrics verbatim/);expect(system).toMatch(/Use only facts supplied/);expect(system).toContain('Portuguese (Brazil)');expect(system).toMatch(/never quote it, copy phrases from it/i);expect(system).toMatch(/never describe a film with a pace category/i);
   });
 });

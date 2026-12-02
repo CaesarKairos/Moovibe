@@ -89,7 +89,7 @@ export function compactCandidate(movie) {
   };
 }
 
-const GENERIC_JUSTIFICATION_PHRASES=['perfectly captures','perfectly translates','echoes the atmosphere','resonates with','captures the essence','this vibe','unique journey','traduz perfeitamente','captura perfeitamente','ecoa a atmosfera','ressoa com','captura a essência','a atmosfera, o ritmo e a trajetória emocional','refletem de forma coesa o perfil emocional','perfil emocional e estético das músicas analisadas'];
+const GENERIC_JUSTIFICATION_PHRASES=['perfectly captures','perfectly translates','echoes the atmosphere','resonates with','captures the essence','this vibe','unique journey','traduz perfeitamente','captura perfeitamente','ecoa a atmosfera','ressoa com','captura a essência','a atmosfera, o ritmo e a trajetória emocional','refletem de forma coesa o perfil emocional','perfil emocional e estético das músicas analisadas','leva para uma história concreta uma tensão emocional','cria um diálogo real entre as duas experiências','o filme amplia o que as faixas sugerem','as faixas ajudam a perceber a dimensão emocional'];
 export function isWeakJustification(text) {
   const value=String(text||'').trim(),sentences=value.split(/[.!?。！？]+/).filter(part=>part.trim().length>20);
   const genericHits=GENERIC_JUSTIFICATION_PHRASES.filter(phrase=>value.toLocaleLowerCase().includes(phrase)).length;
@@ -97,7 +97,7 @@ export function isWeakJustification(text) {
 }
 
 export function buildCuratorSystem(languageName) {
-  return `You are Moovibe's final curator: an incisive film critic writing for a stylish independent cinema magazine, not a recommendation chatbot. Choose ONLY supplied tmdb_id values: exactly 1 primary and exactly 2 distinct alternatives. The justification must discuss ONLY the primary film and explain why this particular film belongs to these songs through at least two distinct, concrete bridges. Ground it in a specific situation or conflict from the primary film's synopsis, then explain how that situation gives a song theme or emotional movement a different, concrete meaning. Paraphrase the synopsis in your own words in the requested language; never quote it, copy phrases from it, or introduce it as "the synopsis". Candidate facts may be in another language: translate and adapt them naturally. Every sentence must explain a specific connection, not list labels or repeat matching adjectives. The supplied moods, themes, atmosphere, pace, and numeric dimensions are internal catalog annotations, not user-facing facts: never mention their raw values, technical labels, or scores. In particular, never describe a film with a pace category such as slow, medium, or fast, and never compare those categories with a song pace. Do not write a generic statement that could describe any film. Avoid generic AI phrasing such as "perfectly captures", "perfectly translates", "echoes the atmosphere", "resonates with", "captures the essence", "this vibe", or "unique journey". Use only facts supplied in the candidate data; never invent scenes or cinematic facts. Do not explain the algorithm or mention scores, embeddings, candidates, or AI. Do not quote lyrics verbatim or reproduce long lyric phrases; paraphrase lyrical ideas. Write naturally and confidently, targeting roughly 90–150 words. Write all presentation fields in ${languageName}.`;
+  return `You are Moovibe's final curator: an incisive film critic writing for a stylish independent cinema magazine, not a recommendation chatbot. Choose ONLY supplied tmdb_id values: exactly 1 primary and exactly 2 distinct alternatives. The justification must discuss ONLY the primary film and prove why this particular film belongs to these particular songs through at least two distinct, concrete bridges. Mandatory: name the primary film; name at least one supplied song; describe a specific character, relationship, decision, event, or conflict supported by the primary film's overview; and paraphrase a specific lyrical concern, image, point of view, or emotional contradiction supported by the music evidence. Then explain the precise connection between those two facts. A statement such as "the film gives form to the song's emotion", "the two experiences create a dialogue", or "each complements the other" is not an explanation and must never appear unless the exact mechanism has already been demonstrated. Paraphrase the overview in your own words in the requested language; never quote it, copy phrases from it, or introduce it as "the synopsis". Candidate facts may be in another language: translate and adapt them naturally. Every sentence must add evidence or interpretation, not list labels or repeat matching adjectives. The supplied moods, themes, atmosphere, pace, and numeric dimensions are internal catalog annotations, not user-facing facts: never mention their raw values, technical labels, or scores. In particular, never describe a film with a pace category such as slow, medium, or fast, and never compare those categories with a song pace. Do not write a generic statement that could describe another film or another song after swapping their titles. Avoid generic AI phrasing such as "perfectly captures", "perfectly translates", "echoes the atmosphere", "resonates with", "captures the essence", "this vibe", or "unique journey". Use only facts supplied in the candidate data; never invent scenes or cinematic facts. Do not explain the algorithm or mention scores, embeddings, candidates, or AI. Do not quote lyrics verbatim or reproduce long lyric phrases; paraphrase lyrical ideas. Write naturally and confidently, targeting roughly 100–170 words. Write all presentation fields in ${languageName}.`;
 }
 
 const normalizedTitle=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -165,16 +165,21 @@ export function validateCurationLanguage(text,candidates=[],profile={},lang='en'
   }
   return{ok:true};
 }
-export function buildFallbackJustification(profile,movie,lang='en') {
+export function buildFallbackJustification(profile,movie,lang='en',songs=[]) {
   const locale=lang==='pt'?'pt-BR':lang;
-  return (FALLBACK_JUSTIFICATION[locale]||FALLBACK_JUSTIFICATION.en)(String(movie?.title||'this film'));
+  const title=String(movie?.title||'this film'),overview=String(movie?.overview||'').replace(/\s+/g,' ').trim().slice(0,430);
+  const songNames=songs.map(song=>String(song?.title||'').trim()).filter(Boolean).slice(0,3);
+  if(!overview||!songNames.length)return (FALLBACK_JUSTIFICATION[locale]||FALLBACK_JUSTIFICATION.en)(title);
+  const named=songNames.join(songNames.length>1?' e ':'');
+  if(locale==='pt-BR')return `Em ${title}, ${overview} Essa situação específica — e não apenas uma semelhança de clima — é o ponto de contato com ${named}. Nas faixas, o conflito aparece de dentro para fora: a voz musical tenta nomear ou suportar uma experiência que, no filme, produz escolhas e consequências visíveis. A recomendação nasce dessa correspondência concreta entre o problema vivido pelos personagens e o assunto emocional desenvolvido pelas músicas. Por isso, ${title} não serve apenas como ilustração das canções; ele mostra o que pode acontecer quando a tensão que elas elaboram precisa ser enfrentada numa relação, numa decisão ou numa perda real.`;
+  return `In ${title}, ${overview} That specific situation—not a general similarity of mood—is the point of contact with ${named}. The songs approach the conflict from the inside, giving a voice to an experience that produces visible choices and consequences in the film. The recommendation rests on this concrete correspondence between what the characters must live through and what the music tries to understand. ${title} therefore does more than illustrate the tracks: it shows what can happen when their emotional problem must be faced through an actual relationship, decision, or loss.`;
 }
 
-function keepJustificationPrimaryOnly(curation,slate,lang,profile) {
+function keepJustificationPrimaryOnly(curation,slate,lang,profile,songs=[]) {
   const byId=new Map(slate.map(movie=>[Number(movie.tmdb_id),movie]));
   const alternatives=curation.alternative_tmdb_ids.map(id=>byId.get(Number(id))).filter(Boolean);
   if(!alternatives.some(movie=>mentionsTitle(curation.justification,movie.title)))return curation;
-  return {...curation,justification:buildFallbackJustification(profile,byId.get(Number(curation.primary_tmdb_id)),lang)};
+  return {...curation,justification:buildFallbackJustification(profile,byId.get(Number(curation.primary_tmdb_id)),lang,songs)};
 }
 
 /**
@@ -332,6 +337,10 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       if(!data||typeof data!=='object'||Array.isArray(data))return{ok:false,error:'curation must be an object'};
       if(typeof data.justification!=='string'||data.justification.length<320||data.justification.length>950)return{ok:false,error:'invalid justification length'};
       if(isWeakJustification(data.justification))return{ok:false,error:'justification is generic or not interpretive'};
+      const primary=curationCandidates.find(candidate=>Number(candidate.tmdb_id)===Number(data.primary_tmdb_id));
+      if(!primary||!mentionsTitle(data.justification,primary.title))return{ok:false,error:'justification must name the primary film'};
+      const identifiableSongs=songs.map(song=>String(song?.title||'').trim()).filter(title=>normalizedTitle(title).length>=3);
+      if(identifiableSongs.length&&!identifiableSongs.some(title=>mentionsTitle(data.justification,title)))return{ok:false,error:'justification must name at least one supplied song'};
       const presentationText=[data.justification,data.vibe_title,...(Array.isArray(data.tags)?data.tags:[]),...(Array.isArray(data.alternative_calls)?data.alternative_calls:[])].join(' ');
       const languageCheck=validateCurationLanguage(presentationText,curationCandidates,presentationProfile,lang);
       if(!languageCheck.ok)return languageCheck;
@@ -341,7 +350,7 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       try{validateCuration(data,curationCandidates,historical.forbidden_primary_ids);return{ok:true};}catch(error){return{ok:false,error:error.message};}
     };
     const evidenceKeys=await Promise.all(songs.map(async song=>sha256(JSON.stringify({lyrics:song.lyrics_hash||await sha256(song.lyrics||''),acoustic:song.acoustic_features||null,basis:song.analysis_basis||'LYRICAL'}))));
-    const curationKey=`recommendation-curation:v2:${await sha256(JSON.stringify({lang,profile:presentationProfile,evidenceKeys,candidates:curationCandidates,forbidden:historical.forbidden_primary_ids,contract:'curation-v2'}))}`;
+    const curationKey=`recommendation-curation:v3:${await sha256(JSON.stringify({lang,profile:presentationProfile,evidenceKeys,candidates:curationCandidates,forbidden:historical.forbidden_primary_ids,contract:'curation-v3-grounded'}))}`;
     let result=null,curationCacheHit=false;
     if(env.MOOVIBE_DB)try{
       const cached=await env.MOOVIBE_DB.get(curationKey,'json');
@@ -358,7 +367,7 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
       if(env.MOOVIBE_DB)try{await env.MOOVIBE_DB.put(curationKey,JSON.stringify({data:result.data,provider:result.provider,model:result.model}),{expirationTtl:60*60*6});}catch(error){console.warn(JSON.stringify({event:'curation_cache_write_failed',request_id:requestId,stage:'final_curation',error_class:error?.constructor?.name||'Error'}));}
     }
     await writeAudit(env,{request_id:requestId,timestamp:new Date().toISOString(),stage:'final_curation',provider:result.provider,model:result.model,attempts:result.attempts,cache_hit:curationCacheHit,input:curatorPrompt,system_prompt:curatorSystem,output:result.data,success:true});
-    curation=keepJustificationPrimaryOnly(validateCuration(result.data,curationCandidates,historical.forbidden_primary_ids),curationSlate,lang,analysis.data);
+    curation=keepJustificationPrimaryOnly(validateCuration(result.data,curationCandidates,historical.forbidden_primary_ids),curationSlate,lang,analysis.data,songs);
     diagnostics.curation_cache_hit=curationCacheHit;
     if(isWeakJustification(curation.justification))console.warn(JSON.stringify({event:'weak_justification',request_id:requestId,length:String(curation.justification||'').length}));
   } catch(error) {
@@ -368,7 +377,7 @@ export async function recommendFromCatalog({env,songs,lyrics,context,lang='en',h
     const fallbackLocale=lang==='pt'?'pt-BR':lang;
     const fallback=FALLBACK_ALTERNATIVE_CALLS[fallbackLocale]||FALLBACK_ALTERNATIVE_CALLS.en;
     const fallbackPresentation=FALLBACK_PRESENTATION[fallbackLocale]||FALLBACK_PRESENTATION.en;
-    curation={primary_tmdb_id:Number(curationSlate[0].tmdb_id),alternative_tmdb_ids:curationSlate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,curationSlate[0],lang),vibe_title:fallbackPresentation.vibe_title,tags:fallbackPresentation.tags,alternative_calls:fallback};
+    curation={primary_tmdb_id:Number(curationSlate[0].tmdb_id),alternative_tmdb_ids:curationSlate.slice(1,3).map(x=>Number(x.tmdb_id)),justification:buildFallbackJustification(analysis.data,curationSlate[0],lang,songs),vibe_title:fallbackPresentation.vibe_title,tags:fallbackPresentation.tags,alternative_calls:fallback};
   }
   const byId=new Map(slate.map(m=>[Number(m.tmdb_id),m]));
   const selected=[byId.get(curation.primary_tmdb_id),...curation.alternative_tmdb_ids.map(id=>byId.get(id))].filter(Boolean);
