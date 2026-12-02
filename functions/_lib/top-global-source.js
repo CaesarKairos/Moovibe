@@ -45,7 +45,7 @@ export function validateRanking(input) {
         ids.has(spotify_id) || !title || title.length > 240 || !artist || artist.length > 240 ||
         (lrclib_id != null && !/^\d{1,12}$/.test(String(lrclib_id)))) throw Error('INVALID_TRACK');
     if (cover != null && (typeof cover !== 'string' || cover.length>1000 ||
-        !(/^https:\/\/i\.scdn\.co\/image\/[a-f\d]{40}$/i.test(cover) || /^https:\/\/[^/]*\.mzstatic\.com\//i.test(cover)))) throw Error('INVALID_COVER');
+        !(/^https:\/\/(?:i\.scdn\.co\/image|image-cdn-ak\.spotifycdn\.com\/image)\/[a-f\d]{40}$/i.test(cover) || /^https:\/\/[^/]*\.mzstatic\.com\//i.test(cover)))) throw Error('INVALID_COVER');
     ids.add(spotify_id);
     return {position, spotify_id, title, artist, cover: cover ?? null, lrclib_id: lrclib_id == null ? null : String(lrclib_id)};
   });

@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {appleArtworkForTrack,enrichAppleArtwork,GLOBAL_PLAYLIST_ID,normalizeSpotifyGlobal,RANKING_CRON,REFRESH_STATUS} from '../functions/_lib/ranking-refresh.js';
+import {appleArtworkForTrack,enrichAppleArtwork,GLOBAL_PLAYLIST_ID,normalizeSpotifyGlobal,RANKING_CRON,REFRESH_STATUS,spotifyArtworkForTrack} from '../functions/_lib/ranking-refresh.js';
 
 const spotifyTrack=(n:number)=>({uri:`spotify:track:${String(n).padStart(22,'0')}`,title:`Track ${n}`,subtitle:`Artist ${n}`});
 const feed=(items:ReturnType<typeof spotifyTrack>[])=>({props:{pageProps:{state:{data:{entity:{id:GLOBAL_PLAYLIST_ID,name:'Top 50 - Global',trackList:items}}}}}});
@@ -36,5 +36,10 @@ describe('Spotify Global daily ranking',()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({results:[]}),{status:200})));
     const tracks=await enrichAppleArtwork([{position:1,spotify_id:'0000000000000000000001',title:'Track 1',artist:'Artist 1',cover:null}]);
     expect(tracks[0]).toMatchObject({spotify_id:'0000000000000000000001',cover:null});
+  });
+
+  it('uses exact Spotify identity as artwork fallback',async()=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({thumbnail_url:'https://image-cdn-ak.spotifycdn.com/image/0123456789abcdef0123456789abcdef01234567'}),{status:200})));
+    await expect(spotifyArtworkForTrack({spotify_id:'0000000000000000000001'})).resolves.toContain('spotifycdn.com/image/');
   });
 });

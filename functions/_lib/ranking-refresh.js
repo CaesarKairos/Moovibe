@@ -25,12 +25,21 @@ export async function appleArtworkForTrack(track) {
   return /^https:\/\/[^/]*\.mzstatic\.com\//i.test(cover)?cover:null;
 }
 
+export async function spotifyArtworkForTrack(track) {
+  if(!/^[A-Za-z0-9]{22}$/.test(String(track?.spotify_id||'')))return null;
+  const url=`https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/track/${track.spotify_id}`)}`;
+  const response=await fetch(url,{headers:{accept:'application/json'},signal:AbortSignal.timeout(10000)});
+  if(!response.ok)return null;
+  const cover=String((await response.json())?.thumbnail_url||'');
+  return /^https:\/\/(?:i\.scdn\.co\/image|image-cdn-ak\.spotifycdn\.com\/image)\/[a-f\d]{40}$/i.test(cover)?cover:null;
+}
+
 export async function enrichAppleArtwork(tracks) {
   const enriched=[];
   for(let offset=0;offset<tracks.length;offset+=5){
     const batch=tracks.slice(offset,offset+5);
     enriched.push(...await Promise.all(batch.map(async track=>{
-      try{return {...track,cover:await appleArtworkForTrack(track)}}catch{return track}
+      try{return {...track,cover:await appleArtworkForTrack(track)||await spotifyArtworkForTrack(track)}}catch{return track}
     })));
   }
   return enriched;
