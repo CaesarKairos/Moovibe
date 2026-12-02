@@ -61,7 +61,7 @@ export async function handleRecommendationGeneration(request: Request, env: Env)
     maxAttempts: 1,
     schemaName: `recommendation_${body.stage}`,
     validate: () => ({ ok: true }),
-    estimateTokens: (bytes, outputTokens) => Math.ceil(bytes * 0.5) + outputTokens + 512
+    estimateTokens: (bytes, outputTokens) => Math.ceil(bytes / 3) + outputTokens + 512
   });
   client.setAttemptBudget(async tokens => {
     const current = await circuitState(env.MOOVIBE_LIBRARY, CIRCUIT);

@@ -17,6 +17,6 @@ export function createMovieGenerationProvider(env: MovieGenEnv): GroqClient {
   const which = String(env.MOVIE_GENERATION_PROVIDER || 'groq').toLowerCase();
   if (which !== 'groq') throw new Error(`INVALID_REQUEST unsupported movie generation provider: ${which}; use groq`);
   return new GroqClient(env.XAI_API_KEY || '', env.MOVIE_GENERATION_MODEL || DEFAULT_GROQ_MODEL, null, Number(env.MOVIE_GENERATION_MAX_COMPLETION_TOKENS ?? 2048), {
-    estimateTokens: (bodyBytes,outputTokens)=>Math.ceil(bodyBytes*.5)+outputTokens+512
+    estimateTokens: (bodyBytes,outputTokens)=>Math.ceil(bodyBytes/3)+outputTokens+512
   });
 }
