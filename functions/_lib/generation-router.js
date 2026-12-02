@@ -83,7 +83,8 @@ export function createRecommendationGenerator(env, { requestId, maxAttempts = 12
           attemptsCounted = true;
           const firstInvalid = validationError(validate(result.data));
           if (firstInvalid && totalAttempts < limit) {
-            const correction=`${system}\n\nYour previous JSON was rejected: ${firstInvalid.message}. Produce a fully corrected JSON response. Re-check every language, grounding, naming, and schema requirement; do not defend or reuse invalid prose.`;
+            const previous=JSON.stringify(result.data).slice(0,4000);
+            const correction=`${system}\n\nYour previous JSON was rejected: ${firstInvalid.message}. Previous invalid JSON: ${previous}\nProduce a fully corrected JSON response. Preserve valid choices when possible, but directly repair the stated defect. Re-check every language, grounding, naming, and schema requirement; do not defend invalid prose.`;
             gemini.maxModels = 1;
             result = await gemini.generateJson({ system:correction, prompt, schema, temperature:Math.min(temperature,0.15) });
             model = result.model;
